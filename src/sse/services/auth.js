@@ -291,6 +291,23 @@ export async function markAccountUnavailable(connectionId, status, errorText, pr
     console.error(`❌ ${provider} [${status}]: ${reason}`);
   }
 
+  // Send Telegram Alert for account lock
+  try {
+    const cooldownSec = Math.round(cooldownMs / 1000);
+    const { sendTelegramAlert } = await import("@/lib/telegramAlert.js");
+    sendTelegramAlert(
+      `⚠️ <b>[9Router Alert] Upstream Account Locked</b>\n` +
+      `• Account: <code>${connName}</code>\n` +
+      `• Provider: <code>${provider || "unknown"}</code>\n` +
+      `• Model: <code>${model || "all"}</code>\n` +
+      `• Status: <code>${status}</code>\n` +
+      `• Cooldown: <code>${cooldownSec}s</code>\n` +
+      `• Reason: <code>${reason}</code>`
+    ).catch(err => console.error("[markAccountUnavailable] Alert failed:", err));
+  } catch (err) {
+    console.error("[markAccountUnavailable] Failed to send Telegram alert:", err.message);
+  }
+
   return { shouldFallback: true, cooldownMs };
 }
 
@@ -354,11 +371,26 @@ export function extractApiKey(request) {
     return authHeader.slice(7);
   }
 
+  // Check Gemini x-goog-api-key header
+  const googKey = request.headers.get("x-goog-api-key");
+  if (googKey) {
+    return googKey;
+  }
+
   // Check Anthropic x-api-key header
   const xApiKey = request.headers.get("x-api-key");
   if (xApiKey) {
     return xApiKey;
   }
+
+  // Check query parameter ?key=
+  try {
+    const url = new URL(request.url);
+    const keyParam = url.searchParams.get("key");
+    if (keyParam) {
+      return keyParam;
+    }
+  } catch {}
 
   return null;
 }
@@ -368,5 +400,17 @@ export function extractApiKey(request) {
  */
 export async function isValidApiKey(apiKey) {
   if (!apiKey) return false;
-  return await validateApiKey(apiKey);
+  if (await validateApiKey(apiKey)) return true;
+
+  try {
+    const { isClientKeyToken, validateClientKey } = await import("@/lib/auth/clientKeyAuth.js");
+    if (isClientKeyToken(apiKey)) {
+      const clientKeyResult = await validateClientKey(apiKey);
+      if (clientKeyResult.valid) return true;
+    }
+  } catch (e) {
+    console.error("[Auth] Error validating client key in isValidApiKey:", e);
+  }
+
+  return false;
 }

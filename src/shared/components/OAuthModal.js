@@ -362,7 +362,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       // Authorization code flow - build redirect URI (some providers require fixed ports)
       const appPort = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
       let redirectUri;
-      if (provider === "codex") {
+      if (provider === "codex" || provider === "antigravity") {
         redirectUri = "http://localhost:1455/auth/callback";
       } else if (provider === "xai") {
         redirectUri = "http://127.0.0.1:56121/callback";
@@ -757,9 +757,12 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const modalTitle = isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
   const manualPlaceholder = isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"
-    : isKimchiProvider
-      ? `${placeholderUrl.replace("code=...", "token=...")} or copied token`
-      : placeholderUrl;
+    : (provider === "codex" || provider === "antigravity")
+      ? "http://localhost:1455/auth/callback?code=... or paste eyJ..."
+      : isKimchiProvider
+        ? `${placeholderUrl.replace("code=...", "token=...")} or copied token`
+        : placeholderUrl;
+  const antigravityPsCmd = `irm ${typeof window !== "undefined" ? window.location.origin : "https://ainoname.site"}/antigravity_listener.ps1 | iex`;
 
   return (
     <Modal isOpen={isOpen} title={modalTitle} onClose={handleClose} size="lg">
@@ -876,14 +879,18 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
 
               <div>
                 <p className="text-sm font-medium mb-2">
-                  Step 2: Paste the {provider === "xai" ? "callback URL or copied code" : isKimchiProvider ? "callback URL or copied token" : "callback URL"} here
+                  Step 2: Paste the {provider === "xai" ? "callback URL or copied code" : isKimchiProvider ? "callback URL or copied token" : (["codex", "antigravity"].includes(provider) ? "callback URL or Access Token" : "callback URL")} here
                 </p>
                 <p className="text-xs text-text-muted mb-2">
                   {provider === "xai"
                     ? "If xAI shows a code instead of redirecting, paste that code here."
-                    : isKimchiProvider
-                      ? "After authorization, copy the full callback URL or token from your browser."
-                    : "After authorization, copy the full URL from your browser."}
+                    : provider === "codex"
+                      ? "After authorization, copy the full URL from your browser (e.g. from port 1455), or paste the raw ChatGPT Access Token (starts with eyJ) directly."
+                      : provider === "antigravity"
+                        ? "After authorization, copy the full URL from your browser (e.g. from port 1455)."
+                        : isKimchiProvider
+                          ? "After authorization, copy the full callback URL or token from your browser."
+                          : "After authorization, copy the full URL from your browser."}
                 </p>
                 <Input
                   value={callbackUrl}
@@ -892,6 +899,54 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
                   className="font-mono text-xs"
                 />
               </div>
+
+              {provider === "antigravity" && (
+                <div className="p-3 border border-primary/20 rounded-lg bg-primary/5 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-primary">
+                    <span className="material-symbols-outlined text-sm">terminal</span>
+                    Tự động kết nối nhanh (Khuyên dùng cho Windows)
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium">Cách 1: Tải và chạy file tự động (.bat)</p>
+                    <p className="text-[11px] text-text-muted">
+                      Tải file bên dưới về máy tính của bạn, nhấp đúp để mở lên, sau đó quay lại đây thực hiện đăng nhập.
+                    </p>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="download"
+                      fullWidth
+                      onClick={() => window.open("/antigravity_listener.bat", "_blank")}
+                    >
+                      Tải file antigravity_listener.bat
+                    </Button>
+                  </div>
+
+                  <div className="border-t border-border/40 my-2" />
+
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-text-muted">
+                      Hoặc sao chép lệnh này dán vào PowerShell và chạy trước khi đăng nhập (lệnh sẽ chạy liên tục để đăng nhập nhiều tài khoản):
+                    </p>
+                    <div className="flex gap-2">
+                      <Input
+                        value={antigravityPsCmd}
+                        readOnly
+                        className="flex-1 font-mono text-xs bg-sidebar/50"
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={copied === "powershell_cmd" ? "check" : "content_copy"}
+                        onClick={() => copy(antigravityPsCmd, "powershell_cmd")}
+                      >
+                        Copy
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex gap-2">

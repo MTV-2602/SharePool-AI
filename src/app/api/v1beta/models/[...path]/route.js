@@ -10,6 +10,7 @@ import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
 import { getKeyAccessContext, enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
+import { extractBearerToken, isClientKeyToken, validateClientKey, wrapResponseWithClientKeyLogging } from "@/lib/auth/clientKeyAuth.js";
 
 let initialized = false;
 const GEMINI_NATIVE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -54,6 +55,21 @@ export async function OPTIONS() {
 export async function POST(request, { params }) {
   await ensureInitialized();
 
+  const token = extractBearerToken(request);
+  const isClientKey = isClientKeyToken(token);
+  let authResult = null;
+  if (isClientKey) {
+    authResult = await validateClientKey(token);
+    if (!authResult.valid) {
+      return Response.json(
+        { error: { message: authResult.error, code: 401 } },
+        { status: 401, headers: { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" } }
+      );
+    }
+    request._clientKeyValidated = true;
+    request._clientKeyData = authResult.keyData;
+  }
+
   try {
     const { path } = await params;
     // path = ["provider", "model:action"] or ["model:action"]
@@ -86,7 +102,11 @@ export async function POST(request, { params }) {
     const body = await request.json();
 
     if (isGeminiNativeTtsRequest(model, body)) {
-      return await forwardGeminiNativeRequest(request, body, model, action);
+      const nativeRes = await forwardGeminiNativeRequest(request, body, model, action);
+      if (isClientKey && authResult?.keyData) {
+        return await wrapResponseWithClientKeyLogging(nativeRes, authResult.keyData.id, model);
+      }
+      return nativeRes;
     }
 
     // Streaming is determined by URL action suffix:
@@ -104,17 +124,28 @@ export async function POST(request, { params }) {
       body: JSON.stringify(convertedBody),
     });
 
+    if (isClientKey && authResult?.keyData) {
+      newRequest._clientKeyValidated = true;
+      newRequest._clientKeyData = authResult.keyData;
+    }
+
     const response = await handleChat(newRequest);
 
+    let finalResponse;
     if (stream) {
       // Transform OpenAI SSE => Gemini SSE on the fly.
       // The @google/genai SDK always uses :streamGenerateContent?alt=sse and
       // expects Gemini SSE chunks (no [DONE] sentinel — stream just closes).
-      return transformOpenAISSEToGeminiSSE(response, model);
+      finalResponse = transformOpenAISSEToGeminiSSE(response, model);
     } else {
       // Convert OpenAI JSON response => Gemini GenerateContentResponse
-      return await convertOpenAIResponseToGemini(response, model);
+      finalResponse = await convertOpenAIResponseToGemini(response, model);
     }
+
+    if (isClientKey && authResult?.keyData) {
+      return await wrapResponseWithClientKeyLogging(finalResponse, authResult.keyData.id, model);
+    }
+    return finalResponse;
   } catch (error) {
     console.log("Error handling Gemini request:", error);
     return Response.json(
