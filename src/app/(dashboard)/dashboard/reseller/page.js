@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { Card, Button, Badge, Input } from "@/shared/components";
+import { Card, Button, Badge, Input, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 
 const ADAPTER_LABELS = {
@@ -25,6 +25,23 @@ export default function ResellerPage() {
   const [stockText, setStockText] = useState("");
   const [stockCheckResult, setStockCheckResult] = useState({});
   const [statusMsg, setStatusMsg] = useState("");
+  const [confirmState, setConfirmState] = useState(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
+
+  const openConfirmDelete = ({ title, message, onConfirm }) => {
+    setConfirmState({ title, message, onConfirm });
+  };
+
+  const handleConfirmOk = async () => {
+    if (!confirmState?.onConfirm) return;
+    setConfirmLoading(true);
+    try {
+      await confirmState.onConfirm();
+      setConfirmState(null);
+    } finally {
+      setConfirmLoading(false);
+    }
+  };
 
   // Supplier form
   const [supForm, setSupForm] = useState({
@@ -529,10 +546,16 @@ export default function ResellerPage() {
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={async () => {
-                            await fetch(`/api/reseller/products?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
-                            loadAll();
-                          }}
+                          onClick={() =>
+                            openConfirmDelete({
+                              title: "Xác nhận xóa sản phẩm",
+                              message: `Bạn có chắc muốn xóa sản phẩm "${p.name}" (key: ${p.sku_key})? Thao tác này cũng xóa kho thủ công của sản phẩm và không thể hoàn tác.`,
+                              onConfirm: async () => {
+                                await fetch(`/api/reseller/products?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
+                                await loadAll();
+                              },
+                            })
+                          }
                         >
                           Xóa
                         </Button>
@@ -624,11 +647,17 @@ export default function ResellerPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={async () => {
-                      await fetch(`/api/reseller/stock?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
-                      loadStock(selectedProductId);
-                      loadAll();
-                    }}
+                    onClick={() =>
+                      openConfirmDelete({
+                        title: "Xác nhận xóa dòng kho",
+                        message: `Bạn có chắc muốn xóa dòng kho "${String(item.content || "").slice(0, 60)}"?`,
+                        onConfirm: async () => {
+                          await fetch(`/api/reseller/stock?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
+                          await loadStock(selectedProductId);
+                          await loadAll();
+                        },
+                      })
+                    }
                   >
                     Xóa
                   </Button>
@@ -899,10 +928,16 @@ export default function ResellerPage() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={async () => {
-                          await fetch(`/api/reseller/suppliers?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
-                          loadAll();
-                        }}
+                        onClick={() =>
+                          openConfirmDelete({
+                            title: "Xác nhận xóa nguồn hàng",
+                            message: `Bạn có chắc muốn xóa nguồn "${s.name}" (${ADAPTER_LABELS[s.type] || s.type})? Các sản phẩm đang gắn supplierId này sẽ không lấy được hàng từ nguồn này nữa.`,
+                            onConfirm: async () => {
+                              await fetch(`/api/reseller/suppliers?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
+                              await loadAll();
+                            },
+                          })
+                        }
                       >
                         Xóa
                       </Button>
@@ -1214,6 +1249,18 @@ export default function ResellerPage() {
           {orders.length === 0 && <p className="text-sm text-text-muted">Chưa có đơn hàng nào.</p>}
         </Card>
       )}
+
+      <ConfirmModal
+        isOpen={!!confirmState}
+        onClose={() => { if (!confirmLoading) setConfirmState(null); }}
+        onConfirm={handleConfirmOk}
+        title={confirmState?.title || "Xác nhận xóa"}
+        message={confirmState?.message || ""}
+        confirmText="Xóa"
+        cancelText="Hủy"
+        variant="danger"
+        loading={confirmLoading}
+      />
     </div>
   );
 }
