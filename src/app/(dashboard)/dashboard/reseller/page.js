@@ -1,3 +1,4 @@
+"use client";
 
 import { useState, useEffect, useCallback } from "react";
 import { Card, Button, Badge, Input } from "@/shared/components";
