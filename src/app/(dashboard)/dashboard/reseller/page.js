@@ -123,7 +123,11 @@ export default function ResellerPage() {
       if (prodRes.ok) {
         const list = prodData.products || [];
         setProducts(list);
-        if (list.length > 0 && !selectedProductId) setSelectedProductId(list[0].id);
+        if (list.length === 0) {
+          setSelectedProductId("");
+        } else if (!selectedProductId || !list.some((p) => p.id === selectedProductId)) {
+          setSelectedProductId(list[0].id);
+        }
       }
       if (ordRes.ok) setOrders(ordData.orders || []);
     } catch (e) {

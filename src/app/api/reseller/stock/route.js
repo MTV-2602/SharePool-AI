@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   addManualStockItems,
   deleteManualStockItem,
+  getProductById,
   listStockItems,
   updateManualStockItem,
 } from "@/lib/reseller/db";
@@ -26,6 +27,10 @@ export async function POST(request) {
     const body = await request.json();
     if (!body?.product_id) {
       return NextResponse.json({ error: "Missing product_id" }, { status: 400 });
+    }
+    const product = await getProductById(body.product_id);
+    if (!product) {
+      return NextResponse.json({ error: "Sản phẩm không còn tồn tại (hãy chọn lại sản phẩm)" }, { status: 404 });
     }
     const rawLines = Array.isArray(body.items)
       ? body.items
