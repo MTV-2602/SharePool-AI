@@ -1,4 +1,3 @@
-"use client";
 
 import { useState, useEffect, useCallback } from "react";
 import { Card, Button, Badge, Input } from "@/shared/components";
@@ -61,6 +60,8 @@ export default function ResellerPage() {
 
   // DataMMO panel
   const [datammoState, setDatammoState] = useState({ loading: false, data: null });
+  const [allSourceProducts, setAllSourceProducts] = useState(null);
+  const [sourceFilter, setSourceFilter] = useState("");
   const [deliverModal, setDeliverModal] = useState({ orderId: "", content: "" });
 
   useEffect(() => {
@@ -288,6 +289,45 @@ export default function ResellerPage() {
     const data = await res.json();
     setStatusMsg(res.ok ? "Thao tác DataMMO thành công!" : `Lỗi DataMMO: ${data.error || JSON.stringify(data)}`);
     await loadDatammo();
+  };
+
+  const handleLoadAllSourceProducts = async () => {
+    const res = await fetch("/api/reseller/suppliers?action=all_products");
+    const data = await res.json();
+    if (res.ok) setAllSourceProducts(data.sources || []);
+  };
+
+  const quickCreateProductFromSource = async ({ name, skuHint, price = 0, rule, datammoProductId = "", datammoVariantId = "" }) => {
+    const slug = String(skuHint || name || "sp")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 32);
+    const skuKey = `${slug || "sp"}_${Math.random().toString(36).slice(2, 6)}`;
+    const priority = rule ? [{ type: "manual" }, rule] : [{ type: "manual" }];
+    const res = await fetch("/api/reseller/products", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: name || skuKey,
+        sku_key: skuKey,
+        selling_price: Number(price || 0),
+        source_priority: priority,
+        datammo_product_id: datammoProductId,
+        datammo_variant_id: datammoVariantId,
+        response_format: "taphoammo",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStatusMsg(`Lỗi tạo nhanh SP: ${data.error}`);
+      return;
+    }
+    setStatusMsg(`Đã tạo nhanh SP "${data.product.name}" (key=${data.product.sku_key})`);
+    setTab("products");
+    await loadAll();
   };
 
   return (
@@ -615,10 +655,89 @@ export default function ResellerPage() {
                 </div>
               )}
             </div>
-            <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>
-              Kiểm tra tất cả số dư
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="secondary" onClick={handleLoadAllSourceProducts}>
+                Xem tất cả SP từ Canboso / Dmobot
+              </Button>
+              <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>
+                Kiểm tra tất cả số dư
+              </Button>
+            </div>
           </Card>
+
+          {allSourceProducts && (
+            <Card className="p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-semibold text-sm">Kho hàng hiện có bên các nguồn (Canboso / Dmobot)</h3>
+                <Input
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  placeholder="Lọc nhanh tên SP hoặc mã..."
+                  className="w-60 text-xs"
+                />
+              </div>
+              <div className="space-y-3 max-h-96 overflow-y-auto">
+                {allSourceProducts.map((src) => {
+                  const kw = sourceFilter.trim().toLowerCase();
+                  const filtered = (src.products || []).filter((p) =>
+                    !kw || String(p.name || "").toLowerCase().includes(kw) || String(p.id || "").toLowerCase().includes(kw)
+                  );
+                  return (
+                    <div key={src.supplierId} className="space-y-1.5 border-t border-border/50 pt-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold">
+                        <span>{src.supplierName}</span>
+                        <Badge>{src.type}</Badge>
+                        {!src.ok && <span className="text-red-500 font-normal">({src.error})</span>}
+                        {src.ok && <span className="text-text-muted font-normal">({filtered.length} sản phẩm)</span>}
+                      </div>
+                      {filtered.map((cp) => (
+                        <div key={`${src.supplierId}_${cp.id}`} className="flex flex-wrap items-center justify-between gap-2 py-1 pl-2 border-b border-border/30 text-xs">
+                          <span>
+                            <b>{cp.name}</b> · ID: <code>{cp.id}</code> · Giá: <b>{Number(cp.price || 0).toLocaleString("vi-VN")} {cp.currency || ""}</b> · Tồn: <b>{cp.stock ?? "N/A"}</b>
+                          </span>
+                          <div className="flex gap-1">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                quickCreateProductFromSource({
+                                  name: cp.name,
+                                  skuHint: `${src.type}_${cp.name}`,
+                                  price: cp.price,
+                                  rule: {
+                                    supplierId: src.supplierId,
+                                    type: src.type,
+                                    productId: cp.id,
+                                    ...(cp.productType ? { productType: cp.productType } : {}),
+                                  },
+                                })
+                              }
+                            >
+                              Tạo nhanh SP bán
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                appendRuleToProduct({
+                                  supplierId: src.supplierId,
+                                  type: src.type,
+                                  productId: cp.id,
+                                  ...(cp.productType ? { productType: cp.productType } : {}),
+                                })
+                              }
+                            >
+                              + Gắn vào form
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            </Card>
+          )}
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Card className="p-4">
@@ -832,24 +951,45 @@ export default function ResellerPage() {
                         <span className="text-red-500">Lỗi tải sản phẩm: {cat.error}</span>
                       ) : (
                         (cat.products || []).map((cp) => (
-                          <div key={cp.id} className="flex items-center justify-between gap-2 py-1 border-b border-border/40">
+                          <div key={cp.id} className="flex flex-wrap items-center justify-between gap-2 py-1 border-b border-border/40">
                             <span>
                               <b>{cp.name}</b> · ID: <code>{cp.id}</code> · Giá: {cp.price} · Tồn: {cp.stock ?? "N/A"}
                             </span>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() =>
-                                appendRuleToProduct({
-                                  supplierId: s.id,
-                                  type: s.type,
-                                  productId: cp.id,
-                                  ...(cp.productType ? { productType: cp.productType } : {}),
-                                })
-                              }
-                            >
-                              + Gắn vào SP đang sửa
-                            </Button>
+                            <div className="flex gap-1">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  quickCreateProductFromSource({
+                                    name: cp.name,
+                                    skuHint: `${s.type}_${cp.name}`,
+                                    price: cp.price,
+                                    rule: {
+                                      supplierId: s.id,
+                                      type: s.type,
+                                      productId: cp.id,
+                                      ...(cp.productType ? { productType: cp.productType } : {}),
+                                    },
+                                  })
+                                }
+                              >
+                                Tạo nhanh SP
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() =>
+                                  appendRuleToProduct({
+                                    supplierId: s.id,
+                                    type: s.type,
+                                    productId: cp.id,
+                                    ...(cp.productType ? { productType: cp.productType } : {}),
+                                  })
+                                }
+                              >
+                                + Gắn vào form
+                              </Button>
+                            </div>
                           </div>
                         ))
                       )}
@@ -886,6 +1026,67 @@ export default function ResellerPage() {
               )}
             </div>
             <Button size="sm" variant="secondary" onClick={loadDatammo}>Làm mới DataMMO</Button>
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <h3 className="font-semibold text-sm">
+              Sản phẩm Seller của bạn trên DataMMO ({datammoState.data?.sellerProducts?.length || 0})
+            </h3>
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {(datammoState.data?.sellerProducts || []).map((sp) => (
+                <div key={sp.id} className="p-2 rounded border border-border text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <b>{sp.title || sp.name}</b> · ID: <code>{sp.id}</code> · Tồn: <b>{sp.stock ?? 0}</b>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        quickCreateProductFromSource({
+                          name: sp.title || sp.name,
+                          skuHint: sp.title || sp.id,
+                          price: sp.price || 0,
+                          datammoProductId: sp.id,
+                          datammoVariantId: sp.variants?.[0]?.id || "",
+                        })
+                      }
+                    >
+                      Tạo SP liên kết DataMMO
+                    </Button>
+                  </div>
+                  {Array.isArray(sp.variants) && sp.variants.length > 0 && (
+                    <div className="pl-3 space-y-1 text-[11px] text-text-muted">
+                      {sp.variants.map((v) => (
+                        <div key={v.id} className="flex items-center justify-between gap-2">
+                          <span>Variant: {v.name} (<code>{v.id}</code>) · Giá: {v.price} · Tồn: {v.stock}</span>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              quickCreateProductFromSource({
+                                name: `${sp.title || sp.name} - ${v.name}`,
+                                skuHint: v.name,
+                                price: v.price || 0,
+                                datammoProductId: sp.id,
+                                datammoVariantId: v.id,
+                              })
+                            }
+                          >
+                            + Map Variant này
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {(datammoState.data?.sellerProducts || []).length === 0 && (
+                <p className="text-xs text-text-muted">
+                  Tài khoản DataMMO của bạn chưa có sản phẩm Seller nào (hoặc đang dùng hình thức DataMMO Repository URL).
+                </p>
+              )}
+            </div>
           </Card>
 
           <Card className="p-4 space-y-3">

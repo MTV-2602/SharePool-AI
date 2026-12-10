@@ -71,6 +71,31 @@ export async function GET(request) {
       return NextResponse.json({ balances: results });
     }
 
+    if (action === "all_products") {
+      const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
+      const sources = all.filter((s) => s.type !== "datammo" && s.type !== "manual");
+      const results = await Promise.all(
+        sources.map(async (s) => {
+          const adapter = getSupplierAdapter(s.type);
+          if (!adapter?.listProducts) return { supplierId: s.id, supplierName: s.name, type: s.type, ok: false, products: [] };
+          try {
+            const list = await adapter.listProducts(s);
+            return {
+              supplierId: s.id,
+              supplierName: s.name,
+              type: s.type,
+              ok: !!list.ok,
+              error: list.error || null,
+              products: list.products || [],
+            };
+          } catch (e) {
+            return { supplierId: s.id, supplierName: s.name, type: s.type, ok: false, error: e.message, products: [] };
+          }
+        })
+      );
+      return NextResponse.json({ sources: results });
+    }
+
     const suppliers = await listSuppliers({ includeSecrets: false });
     return NextResponse.json({ suppliers, adapterTypes: listAdapterTypes() });
   } catch (err) {
