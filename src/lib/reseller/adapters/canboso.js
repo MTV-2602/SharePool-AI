@@ -20,7 +20,13 @@ function formatAccountLine(acc) {
   if (typeof acc === "string") return acc;
   if (!acc || typeof acc !== "object") return String(acc || "");
   if (acc.raw) return String(acc.raw);
-  const parts = [acc.user || acc.email || acc.username, acc.password, acc.verifyEmail || acc.twoFa || acc.note].filter(Boolean);
+  const parts = [
+    acc.user || acc.email || acc.username,
+    acc.password,
+    acc.verifyEmail || acc.twoFa,
+    acc.expiryText,
+    acc.otherInfo || acc.note,
+  ].filter(Boolean);
   return parts.length > 0 ? parts.join("|") : JSON.stringify(acc);
 }
 
@@ -166,5 +172,17 @@ export const canbosoAdapter = {
       return { ok: false, error: data?.message || data?.code || `HTTP ${status}` };
     }
     return { ok: true, order: data?.orders?.[0] || null };
+  },
+
+  async listOrders(supplier) {
+    const key = getBuyerKey(supplier);
+    const base = normalizeBaseUrl(supplier);
+    const { ok, status, data } = await fetchJson(
+      `${base}/api/v2/telegram-buyer/orders?key=${encodeURIComponent(key)}`
+    );
+    if (!ok || data?.success === false) {
+      return { ok: false, error: data?.message || data?.code || `HTTP ${status}`, orders: [] };
+    }
+    return { ok: true, orders: data?.orders || [] };
   },
 };

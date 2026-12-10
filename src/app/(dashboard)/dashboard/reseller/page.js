@@ -42,6 +42,9 @@ export default function ResellerPage() {
   });
   const [supTestResult, setSupTestResult] = useState({});
   const [supCatalog, setSupCatalog] = useState({});
+  const [supOrders, setSupOrders] = useState({});
+  const [supDeposit, setSupDeposit] = useState({});
+  const [allBalances, setAllBalances] = useState(null);
 
   // Product form
   const [prodForm, setProdForm] = useState({
@@ -220,6 +223,24 @@ export default function ResellerPage() {
     const res = await fetch(`/api/reseller/suppliers?action=products&id=${encodeURIComponent(id)}`);
     const data = await res.json();
     setSupCatalog((prev) => ({ ...prev, [id]: data }));
+  };
+
+  const handleLoadSupplierOrders = async (id) => {
+    const res = await fetch(`/api/reseller/suppliers?action=orders&id=${encodeURIComponent(id)}`);
+    const data = await res.json();
+    setSupOrders((prev) => ({ ...prev, [id]: data }));
+  };
+
+  const handleLoadSupplierDeposit = async (id) => {
+    const res = await fetch(`/api/reseller/suppliers?action=deposit&id=${encodeURIComponent(id)}`);
+    const data = await res.json();
+    setSupDeposit((prev) => ({ ...prev, [id]: data }));
+  };
+
+  const handleCheckAllBalances = async () => {
+    const res = await fetch("/api/reseller/suppliers?action=balances");
+    const data = await res.json();
+    if (res.ok) setAllBalances(data.balances || []);
   };
 
   const handleAddStock = async (e) => {
@@ -580,9 +601,45 @@ export default function ResellerPage() {
 
       {/* TAB 3: SUPPLIERS */}
       {tab === "suppliers" && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="font-semibold text-sm">Kiểm tra nhanh số dư tất cả nguồn hàng (DataMMO + Canboso + Dmobot)</div>
+              {allBalances && (
+                <div className="flex flex-wrap gap-2 text-xs pt-1">
+                  {allBalances.map((b) => (
+                    <Badge key={b.id} variant={b.ok ? "success" : "error"}>
+                      {b.name}: {b.ok ? `${b.balance ?? "-"} ${b.currency || ""}` : b.error}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+            <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>
+              Kiểm tra tất cả số dư
+            </Button>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Card className="p-4">
-            <h2 className="font-semibold mb-3">Thêm nguồn hàng API</h2>
+            <h2 className="font-semibold mb-2">Thêm nguồn hàng API</h2>
+            <div className="flex flex-wrap gap-1.5 mb-3">
+              {[
+                { type: "canboso", label: "+ Canboso", name: "Canboso" },
+                { type: "dmobot", label: "+ Dmobot", name: "Dmobot" },
+                { type: "datammo", label: "+ DataMMO", name: "DataMMO" },
+              ].map((preset) => (
+                <Button
+                  key={preset.type}
+                  size="sm"
+                  type="button"
+                  variant={supForm.type === preset.type ? "primary" : "secondary"}
+                  onClick={() => setSupForm((f) => ({ ...f, type: preset.type, name: preset.name }))}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+            </div>
             <form onSubmit={handleAddSupplier} className="space-y-3">
               <Input
                 label="Tên gợi nhớ"
@@ -617,13 +674,18 @@ export default function ResellerPage() {
               />
 
               {supForm.type === "canboso" && (
-                <Input
-                  label="Canboso Buyer Key (tgb_...)"
-                  type="password"
-                  value={supForm.apiKey}
-                  onChange={(e) => setSupForm({ ...supForm, apiKey: e.target.value })}
-                  required
-                />
+                <>
+                  <Input
+                    label="Canboso Buyer Key (tgb_...)"
+                    type="password"
+                    value={supForm.apiKey}
+                    onChange={(e) => setSupForm({ ...supForm, apiKey: e.target.value })}
+                    required
+                  />
+                  <p className="text-[11px] text-text-muted">
+                    Tài liệu: <code>canboso.com/api/swagger/</code> · Lấy key từ bot Telegram của shop.
+                  </p>
+                </>
               )}
 
               {supForm.type === "dmobot" && (
@@ -641,6 +703,9 @@ export default function ResellerPage() {
                     onChange={(e) => setSupForm({ ...supForm, apiSecret: e.target.value })}
                     required
                   />
+                  <p className="text-[11px] text-text-muted">
+                    Mở <code>@DMOshop_bot</code> gửi <code>/api</code> để tạo API ID &amp; Secret. Tài liệu: <code>apiv2.dmobot.store/api/guide</code>
+                  </p>
                 </>
               )}
 
@@ -684,6 +749,8 @@ export default function ResellerPage() {
             {suppliers.map((s) => {
               const testRes = supTestResult[s.id];
               const cat = supCatalog[s.id];
+              const ordRes = supOrders[s.id];
+              const depRes = supDeposit[s.id];
               return (
                 <Card key={s.id} className="p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -692,13 +759,23 @@ export default function ResellerPage() {
                       <Badge className="ml-2">{s.type}</Badge>
                       <code className="ml-2 text-xs text-text-muted">{s.id}</code>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <Button size="sm" variant="secondary" onClick={() => handleTestSupplier(s.id)}>
                         Test / Số dư
                       </Button>
                       <Button size="sm" variant="secondary" onClick={() => handleLoadSupplierProducts(s.id)}>
                         Xem SP nguồn
                       </Button>
+                      {(s.type === "canboso" || s.type === "dmobot") && (
+                        <Button size="sm" variant="ghost" onClick={() => handleLoadSupplierOrders(s.id)}>
+                          Đơn nguồn
+                        </Button>
+                      )}
+                      {s.type === "dmobot" && (
+                        <Button size="sm" variant="ghost" onClick={() => handleLoadSupplierDeposit(s.id)}>
+                          Nạp tiền
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="ghost"
@@ -713,10 +790,39 @@ export default function ResellerPage() {
                   </div>
 
                   {testRes && (
-                    <div className="text-xs p-2 rounded bg-sidebar border border-border">
-                      {testRes.ok
-                        ? `✅ Kết nối OK · Số dư: ${testRes.balance ?? "-"} ${testRes.currency || ""}`
-                        : `❌ Lỗi: ${testRes.error}`}
+                    <div className="text-xs p-2 rounded bg-sidebar border border-border space-y-1">
+                      <div>
+                        {testRes.ok
+                          ? `✅ Kết nối OK · Số dư: ${testRes.balance ?? "-"} ${testRes.currency || ""}`
+                          : `❌ Lỗi: ${testRes.error}`}
+                      </div>
+                      {testRes.raw && (
+                        <pre className="text-[11px] text-text-muted overflow-x-auto">
+                          {JSON.stringify(testRes.raw, null, 2)}
+                        </pre>
+                      )}
+                    </div>
+                  )}
+
+                  {ordRes && (
+                    <div className="text-xs p-2 rounded bg-sidebar/50 border border-border max-h-48 overflow-y-auto space-y-1">
+                      {!ordRes.ok ? (
+                        <span className="text-red-500">Lỗi tải đơn nguồn: {ordRes.error}</span>
+                      ) : (ordRes.orders || []).length === 0 ? (
+                        <span className="text-text-muted">Chưa có đơn nào trên nguồn này.</span>
+                      ) : (
+                        <pre className="text-[11px] overflow-x-auto">{JSON.stringify(ordRes.orders, null, 2)}</pre>
+                      )}
+                    </div>
+                  )}
+
+                  {depRes && (
+                    <div className="text-xs p-2 rounded bg-sidebar/50 border border-border">
+                      {depRes.ok ? (
+                        <pre className="text-[11px] overflow-x-auto">{JSON.stringify(depRes.data, null, 2)}</pre>
+                      ) : (
+                        <span className="text-red-500">Lỗi lấy thông tin nạp: {depRes.error}</span>
+                      )}
                     </div>
                   )}
 
@@ -754,9 +860,10 @@ export default function ResellerPage() {
             })}
             {suppliers.length === 0 && (
               <Card className="p-6 text-center text-sm text-text-muted">
-                Chưa thêm nguồn API ngoài nào. Bạn vẫn dùng được Kho thủ công ngay lập tức.
+                Chưa thêm nguồn API ngoài nào. Chọn <b>+ Canboso</b> hoặc <b>+ Dmobot</b> bên trái để thêm key và test số dư / sản phẩm ngay.
               </Card>
             )}
+          </div>
           </div>
         </div>
       )}

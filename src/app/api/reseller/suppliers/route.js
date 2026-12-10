@@ -34,6 +34,43 @@ export async function GET(request) {
       return NextResponse.json(list);
     }
 
+    if (action === "orders" && id) {
+      const supplier = await getSupplierById(id, { includeSecrets: true });
+      if (!supplier) return NextResponse.json({ error: "Supplier not found" }, { status: 404 });
+      const adapter = getSupplierAdapter(supplier.type);
+      if (!adapter?.listOrders) return NextResponse.json({ error: "Adapter không hỗ trợ listOrders" }, { status: 400 });
+      const res = await adapter.listOrders(supplier);
+      return NextResponse.json(res);
+    }
+
+    if (action === "deposit" && id) {
+      const supplier = await getSupplierById(id, { includeSecrets: true });
+      if (!supplier) return NextResponse.json({ error: "Supplier not found" }, { status: 404 });
+      const adapter = getSupplierAdapter(supplier.type);
+      if (!adapter?.getDepositInfo) return NextResponse.json({ error: "Adapter không hỗ trợ getDepositInfo" }, { status: 400 });
+      const res = await adapter.getDepositInfo(supplier);
+      return NextResponse.json(res);
+    }
+
+    if (action === "balances") {
+      const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
+      const hasDatammo = all.some((s) => s.type === "datammo");
+      const targets = hasDatammo ? all : [{ id: "env_datammo", name: "DataMMO (.env)", type: "datammo", config: {} }, ...all];
+      const results = await Promise.all(
+        targets.map(async (s) => {
+          const adapter = getSupplierAdapter(s.type);
+          if (!adapter) return { id: s.id, name: s.name, type: s.type, ok: false, error: "No adapter" };
+          try {
+            const bal = await adapter.getBalance(s);
+            return { id: s.id, name: s.name, type: s.type, ...bal };
+          } catch (e) {
+            return { id: s.id, name: s.name, type: s.type, ok: false, error: e.message };
+          }
+        })
+      );
+      return NextResponse.json({ balances: results });
+    }
+
     const suppliers = await listSuppliers({ includeSecrets: false });
     return NextResponse.json({ suppliers, adapterTypes: listAdapterTypes() });
   } catch (err) {

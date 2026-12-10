@@ -5,6 +5,7 @@ import { sendBackupToChat, isUserAllowed, getStats, getServerMetrics } from '@/l
 import { addManualStockItems, getProductBySkuKey, listOrders, listProducts, listSuppliers } from '@/lib/reseller/db';
 import { checkProductStock, fulfillOrder } from '@/lib/reseller/service';
 import { datammoAdapter } from '@/lib/reseller/adapters/datammo';
+import { getSupplierAdapter } from '@/lib/reseller/adapters';
 
 const EMAIL_REGEX = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 
@@ -280,6 +281,7 @@ export async function POST(request) {
         ``,
         `<b>Lệnh Kho & Cầu Bán:</b>`,
         `• <code>/kho</code> — Xem sản phẩm & tồn kho`,
+        `• <code>/sodu</code> — Kiểm tra số dư tất cả nguồn hàng (DataMMO, Canboso, Dmobot)`,
         `• <code>/datammo</code> — Xem ví & đơn dịch vụ DataMMO`,
         `• <code>/donhang</code> — Xem 10 đơn gần nhất`,
         `• <code>/nhap &lt;sku_key&gt;</code> (xuống dòng dán từng dòng hàng) — Nạp kho thủ công`,
@@ -348,6 +350,33 @@ export async function POST(request) {
         await sendTelegramMessage(chatId, lines.join('\n'));
       } catch (err) {
         await sendTelegramMessage(chatId, `❌ Lỗi đọc đơn hàng: ${err.message}`);
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // 💰 8b. SỐ DƯ TẤT CẢ NGUỒN HÀNG (/sodu)
+    if (text === '/sodu') {
+      try {
+        const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
+        const hasDatammo = all.some((s) => s.type === 'datammo');
+        const targets = hasDatammo ? all : [{ id: 'env_datammo', name: 'DataMMO (.env)', type: 'datammo', config: {} }, ...all];
+        const results = await Promise.all(
+          targets.map(async (s) => {
+            const adapter = getSupplierAdapter(s.type);
+            if (!adapter) return `• ${s.name}: ❌ Không có adapter`;
+            try {
+              const bal = await adapter.getBalance(s);
+              if (!bal.ok) return `• <b>${s.name}</b> (${s.type}): ❌ <code>${bal.error}</code>`;
+              const val = bal.balance !== null && bal.balance !== undefined ? Number(bal.balance).toLocaleString('vi-VN') : '-';
+              return `• <b>${s.name}</b> (${s.type}): <code>${val} ${bal.currency || ''}</code>`;
+            } catch (err) {
+              return `• <b>${s.name}</b> (${s.type}): ❌ <code>${err.message}</code>`;
+            }
+          })
+        );
+        await sendTelegramMessage(chatId, [`<b>💰 SỐ DƯ CÁC NGUỒN HÀNG</b>`, `━━━━━━━━━━━━━━━━━━━`, ...results].join('\n'));
+      } catch (err) {
+        await sendTelegramMessage(chatId, `❌ Lỗi đọc số dư: ${err.message}`);
       }
       return NextResponse.json({ ok: true });
     }

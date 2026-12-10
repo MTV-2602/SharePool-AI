@@ -13,6 +13,14 @@ function getCredentials(supplier) {
   return { apiId, apiSecret };
 }
 
+function buildReadHeaders(supplier, extra = {}) {
+  const { apiId } = getCredentials(supplier);
+  return {
+    "X-Tele-API-ID": apiId,
+    ...extra,
+  };
+}
+
 function buildSignedHeaders(supplier, rawBody = "", extra = {}) {
   const { apiId, apiSecret } = getCredentials(supplier);
   const headers = {
@@ -68,15 +76,22 @@ export const dmobotAdapter = {
   async getBalance(supplier) {
     const base = normalizeBaseUrl(supplier);
     const { ok, status, data } = await fetchJson(`${base}/api/tele-balance`, {
-      headers: buildSignedHeaders(supplier, ""),
+      headers: buildReadHeaders(supplier),
     });
     if (!ok || data?.ok === false) {
-      return { ok: false, error: data?.detail || data?.error || data?.message || `HTTP ${status}` };
+      return { ok: false, error: data?.detail || data?.error || data?.message || `HTTP ${status}`, raw: data };
     }
+    const bal =
+      data?.balance ??
+      data?.wallet_balance ??
+      data?.data?.balance ??
+      data?.data?.wallet_balance ??
+      data?.wallet?.balance ??
+      0;
     return {
       ok: true,
-      balance: data?.balance ?? data?.wallet_balance ?? 0,
-      currency: data?.currency || "VND",
+      balance: bal,
+      currency: data?.currency || data?.data?.currency || "VND",
       raw: data,
     };
   },
@@ -84,10 +99,10 @@ export const dmobotAdapter = {
   async listProducts(supplier) {
     const base = normalizeBaseUrl(supplier);
     const { ok, status, data } = await fetchJson(`${base}/api/tele-products`, {
-      headers: buildSignedHeaders(supplier, ""),
+      headers: buildReadHeaders(supplier),
     });
     if (!ok || data?.ok === false) {
-      return { ok: false, error: data?.detail || data?.error || `HTTP ${status}`, products: [] };
+      return { ok: false, error: data?.detail || data?.error || data?.message || `HTTP ${status}`, products: [] };
     }
     const rawList = Array.isArray(data) ? data : (data?.products || data?.items || data?.data || []);
     const products = rawList.map((p) => ({
@@ -97,7 +112,7 @@ export const dmobotAdapter = {
       currency: p.currency || "VND",
       stock: Number(p.stock ?? p.available ?? p.quantity ?? 0),
     }));
-    return { ok: true, products };
+    return { ok: true, products, raw: data };
   },
 
   async getStockCount(supplier, rule) {
@@ -105,7 +120,7 @@ export const dmobotAdapter = {
     const base = normalizeBaseUrl(supplier);
     const { ok, data } = await fetchJson(
       `${base}/api/tele-products/${encodeURIComponent(rule.productId)}`,
-      { headers: buildSignedHeaders(supplier, "") }
+      { headers: buildReadHeaders(supplier) }
     );
     if (ok && data) {
       const target = data?.product || data?.data || data;
@@ -181,7 +196,7 @@ export const dmobotAdapter = {
     const base = normalizeBaseUrl(supplier);
     const { ok, status, data } = await fetchJson(
       `${base}/api/tele-order/${encodeURIComponent(orderCode)}`,
-      { headers: buildSignedHeaders(supplier, "") }
+      { headers: buildReadHeaders(supplier) }
     );
     if (!ok || data?.ok === false) {
       return { ok: false, error: data?.error || data?.detail || `HTTP ${status}` };
@@ -192,5 +207,28 @@ export const dmobotAdapter = {
       items: extractItems(data),
       raw: data,
     };
+  },
+
+  async listOrders(supplier, { limit = 20, offset = 0, accounts = 0 } = {}) {
+    const base = normalizeBaseUrl(supplier);
+    const { ok, status, data } = await fetchJson(
+      `${base}/api/tele-orders?limit=${limit}&offset=${offset}&accounts=${accounts}`,
+      { headers: buildReadHeaders(supplier) }
+    );
+    if (!ok || data?.ok === false) {
+      return { ok: false, error: data?.error || data?.detail || `HTTP ${status}`, orders: [] };
+    }
+    return { ok: true, orders: data?.orders || [], total: data?.total ?? 0, raw: data };
+  },
+
+  async getDepositInfo(supplier) {
+    const base = normalizeBaseUrl(supplier);
+    const { ok, status, data } = await fetchJson(`${base}/api/tele-deposit-info`, {
+      headers: buildReadHeaders(supplier),
+    });
+    if (!ok || data?.ok === false) {
+      return { ok: false, error: data?.error || data?.detail || `HTTP ${status}` };
+    }
+    return { ok: true, data };
   },
 };
