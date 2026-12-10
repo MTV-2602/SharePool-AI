@@ -12,13 +12,21 @@ const EMAIL_REGEX = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 // Keyboard layout for authorized users
 const MAIN_KEYBOARD = {
   keyboard: [
-    [{ text: '📦 Lấy Backup Data Ngay' }, { text: '🛒 Kho & Đơn Hàng' }],
-    [{ text: '📊 Trạng Thái Hệ Thống' }, { text: '👥 Danh Sách Tài Khoản' }],
-    [{ text: '🔑 Danh Sách Client Key' }, { text: 'ℹ️ Hướng Dẫn' }]
+    [{ text: '🛒 Kho & Đơn Hàng' }, { text: '💰 Số Dư Các Shop' }],
+    [{ text: '📦 Lấy Backup Data Ngay' }, { text: '📊 Trạng Thái Hệ Thống' }],
+    [{ text: '👥 Danh Sách Tài Khoản' }, { text: '🔑 Danh Sách Client Key' }],
+    [{ text: 'ℹ️ Hướng Dẫn' }]
   ],
   resize_keyboard: true,
   persistent: true
 };
+
+function escapeHtml(str = '') {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 function maskEmail(email = '') {
   const parts = email.split('@');
@@ -273,14 +281,16 @@ export async function POST(request) {
         `Bot hỗ trợ quản trị hệ thống và sao lưu cơ sở dữ liệu tự động.`,
         ``,
         `<b>Các chức năng chính:</b>`,
-        `• <b>📦 Lấy Backup Data Ngay:</b> Nhận file nén <code>.sqlite.gz</code> chứa toàn bộ tài khoản & key ngay lập tức.`,
-        `• <b>🛒 Kho & Đơn Hàng:</b> Xem tồn kho, đơn bán & hướng dẫn nạp/lấy hàng.`,
-        `• <b>📊 Trạng Thái Hệ Thống:</b> Xem thông số máy chủ VPS (CPU, RAM, Ổ cứng, Uptime) & tài khoản AI.`,
+        `• <b>🛒 Kho &amp; Đơn Hàng:</b> Xem tổng tồn thực tế cộng dồn từng nguồn &amp; đơn gần đây.`,
+        `• <b>💰 Số Dư Các Shop:</b> Kiểm tra số dư ví DataMMO, Canboso, Dmobot ngay trên Telegram.`,
+        `• <b>📦 Lấy Backup Data Ngay:</b> Nhận file nén <code>.sqlite.gz</code> chứa toàn bộ tài khoản &amp; key ngay lập tức.`,
+        `• <b>📊 Trạng Thái Hệ Thống:</b> Xem thông số máy chủ VPS (CPU, RAM, Ổ cứng, Uptime) &amp; tài khoản AI.`,
         `• <b>👥 Danh Sách Tài Khoản:</b> Xem danh sách chi tiết các tài khoản theo nhóm (Antigravity, Codex, Claude).`,
         `• <b>🔑 Danh Sách Client Key:</b> Tra cứu mức độ sử dụng token của các key.`,
         ``,
-        `<b>Lệnh Kho & Cầu Bán:</b>`,
-        `• <code>/kho</code> — Xem sản phẩm & tồn kho`,
+        `<b>Lệnh Kho &amp; Cầu Bán:</b>`,
+        `• <code>/kho</code> — Xem sản phẩm &amp; tổng tồn thực tế từng nguồn`,
+        `• <code>/ton &lt;sku_key&gt;</code> — Kiểm tra chi tiết tồn kho &amp; link của 1 SP`,
         `• <code>/sodu</code> — Kiểm tra số dư tất cả nguồn hàng (DataMMO, Canboso, Dmobot)`,
         `• <code>/datammo</code> — Xem ví & đơn dịch vụ DataMMO`,
         `• <code>/donhang</code> — Xem 10 đơn gần nhất`,
@@ -294,7 +304,7 @@ export async function POST(request) {
       return NextResponse.json({ ok: true });
     }
 
-    // 🛒 6. KHO & ĐƠN HÀNG (/kho)
+    // 🛒 6. KHO & ĐƠN HÀNG (/kho) — Check tồn tổng live tất cả nguồn
     if (text === '🛒 Kho & Đơn Hàng' || text === '/kho') {
       try {
         const products = await listProducts();
@@ -309,11 +319,22 @@ export async function POST(request) {
         if (products.length === 0) {
           lines.push(`<i>Chưa có sản phẩm nào. Tạo trên Dashboard → Kho &amp; Cầu Bán.</i>`);
         } else {
-          products.slice(0, 15).forEach((p, idx) => {
+          const shownProducts = products.slice(0, 12);
+          const stockResults = await Promise.all(
+            shownProducts.map((p) =>
+              checkProductStock(p).catch((err) => ({ ok: false, stock: p.manual_stock, error: err.message, breakdown: [] }))
+            )
+          );
+          shownProducts.forEach((p, idx) => {
             const st = p.active ? '🟢' : '🔴';
-            const srcCount = p.source_priority?.length || 0;
-            lines.push(`${idx + 1}. ${st} <b>${p.name}</b> (<code>${p.sku_key}</code>)`);
-            lines.push(`   Kho tay: <code>${p.manual_stock}</code> · Nguồn cấu hình: <code>${srcCount}</code>`);
+            const check = stockResults[idx] || {};
+            const totalStock = check.ok ? check.stock : p.manual_stock;
+            const detail = (check.breakdown || [])
+              .map((b) => `${escapeHtml(b.supplierName)}: <b>${b.stock}</b>${b.error ? ` (lỗi)` : ''}`)
+              .join(' | ');
+            lines.push(`${idx + 1}. ${st} <b>${escapeHtml(p.name)}</b>`);
+            lines.push(`   Mã: <code>${escapeHtml(p.sku_key)}</code> · Tổng tồn: <b>${totalStock}</b>`);
+            lines.push(`   ${detail || `Kho tay: <b>${p.manual_stock}</b>`}`);
           });
         }
 
@@ -321,15 +342,54 @@ export async function POST(request) {
           lines.push('', `<b>🧾 ĐƠN GẦN ĐÂY:</b>`);
           recent.forEach((o) => {
             const icon = o.status === 'completed' ? '✅' : o.status === 'pending' ? '⏳' : '❌';
-            lines.push(`${icon} <code>${o.external_order_id}</code> · ${o.sku_key} x${o.quantity} (${o.supplier_type || '-'})`);
+            lines.push(`${icon} <code>${escapeHtml(o.external_order_id)}</code> · ${escapeHtml(o.sku_key)} x${o.quantity} (${escapeHtml(o.supplier_type || '-')})`);
           });
         }
 
-        lines.push('', `<i>Gõ /nhap &lt;sku_key&gt; + xuống dòng để nạp hàng, hoặc /layhang &lt;sku_key&gt; 1 để xuất hàng.</i>`);
+        lines.push(
+          '',
+          `<i>• Bấm <b>💰 Số Dư Các Shop</b> để xem ví Canboso / Dmobot / DataMMO.</i>`,
+          `<i>• Gõ <code>/nhap &lt;sku_key&gt;</code> + xuống dòng để nạp kho, hoặc <code>/layhang &lt;sku_key&gt; 1</code> để xuất hàng.</i>`
+        );
         await sendTelegramMessage(chatId, lines.join('\n'));
       } catch (err) {
-        await sendTelegramMessage(chatId, `❌ Lỗi đọc kho hàng: ${err.message}`);
+        await sendTelegramMessage(chatId, `❌ Lỗi đọc kho hàng: ${escapeHtml(err.message)}`);
       }
+      return NextResponse.json({ ok: true });
+    }
+
+    // 🔍 6b. CHECK TỒN CHI TIẾT 1 SẢN PHẨM (/ton <sku_key> hoặc /check <sku_key>)
+    if (text.startsWith('/ton') || text.startsWith('/check')) {
+      const skuKey = text.split(/\s+/)[1];
+      if (!skuKey) {
+        await sendTelegramMessage(chatId, `💡 Cách dùng: <code>/ton ma_san_pham</code>`);
+        return NextResponse.json({ ok: true });
+      }
+      const check = await checkProductStock(skuKey);
+      if (!check.ok) {
+        await sendTelegramMessage(chatId, `❌ ${escapeHtml(check.error)}`);
+        return NextResponse.json({ ok: true });
+      }
+      const p = check.product;
+      const originUrl = process.env.NEXT_PUBLIC_BASE_URL || process.env.CLOUD_SYNC_APP_URL || 'https://ainoname.site';
+      const baseOrigin = String(originUrl).replace(/\/+$/, '');
+      const stockUrl = `${baseOrigin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
+      const buyUrl = `${baseOrigin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
+      const breakdownLines = (check.breakdown || []).map((b, idx) =>
+        `  ${idx + 1}. <b>${escapeHtml(b.supplierName)}</b> (${escapeHtml(b.type)}): <code>${b.stock}</code>${b.error ? ` — ❌ ${escapeHtml(b.error)}` : ''}`
+      );
+      await sendTelegramMessage(
+        chatId,
+        [
+          `<b>📦 CHI TIẾT TỒN: ${escapeHtml(p.name)}</b>`,
+          `• Mã SKU: <code>${escapeHtml(p.sku_key)}</code>`,
+          `• <b>Tổng tồn cộng dồn: <code>${check.stock}</code></b>`,
+          ...breakdownLines,
+          ``,
+          `• URL Tồn kho:\n<code>${escapeHtml(stockUrl)}</code>`,
+          `• URL Mua/Thanh toán:\n<code>${escapeHtml(buyUrl)}</code>`,
+        ].join('\n')
+      );
       return NextResponse.json({ ok: true });
     }
 
@@ -354,8 +414,8 @@ export async function POST(request) {
       return NextResponse.json({ ok: true });
     }
 
-    // 💰 8b. SỐ DƯ TẤT CẢ NGUỒN HÀNG (/sodu)
-    if (text === '/sodu') {
+    // 💰 8b. SỐ DƯ TẤT CẢ NGUỒN HÀNG (/sodu hoặc nút 💰 Số Dư Các Shop)
+    if (text === '💰 Số Dư Các Shop' || text === '/sodu') {
       try {
         const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
         const hasDatammo = all.some((s) => s.type === 'datammo');
@@ -363,20 +423,20 @@ export async function POST(request) {
         const results = await Promise.all(
           targets.map(async (s) => {
             const adapter = getSupplierAdapter(s.type);
-            if (!adapter) return `• ${s.name}: ❌ Không có adapter`;
+            if (!adapter) return `• ${escapeHtml(s.name)}: ❌ Không có adapter`;
             try {
               const bal = await adapter.getBalance(s);
-              if (!bal.ok) return `• <b>${s.name}</b> (${s.type}): ❌ <code>${bal.error}</code>`;
+              if (!bal.ok) return `• <b>${escapeHtml(s.name)}</b> (${escapeHtml(s.type)}): ❌ <code>${escapeHtml(bal.error)}</code>`;
               const val = bal.balance !== null && bal.balance !== undefined ? Number(bal.balance).toLocaleString('vi-VN') : '-';
-              return `• <b>${s.name}</b> (${s.type}): <code>${val} ${bal.currency || ''}</code>`;
+              return `• <b>${escapeHtml(s.name)}</b> (${escapeHtml(s.type)}): <code>${val} ${escapeHtml(bal.currency || '')}</code>`;
             } catch (err) {
-              return `• <b>${s.name}</b> (${s.type}): ❌ <code>${err.message}</code>`;
+              return `• <b>${escapeHtml(s.name)}</b> (${escapeHtml(s.type)}): ❌ <code>${escapeHtml(err.message)}</code>`;
             }
           })
         );
         await sendTelegramMessage(chatId, [`<b>💰 SỐ DƯ CÁC NGUỒN HÀNG</b>`, `━━━━━━━━━━━━━━━━━━━`, ...results].join('\n'));
       } catch (err) {
-        await sendTelegramMessage(chatId, `❌ Lỗi đọc số dư: ${err.message}`);
+        await sendTelegramMessage(chatId, `❌ Lỗi đọc số dư: ${escapeHtml(err.message)}`);
       }
       return NextResponse.json({ ok: true });
     }
