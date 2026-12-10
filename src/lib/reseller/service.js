@@ -1,0 +1,316 @@
+import crypto from "node:crypto";
+import {
+  countManualStock,
+  getOrderByExternalId,
+  getProductById,
+  getProductBySkuKey,
+  getSupplierById,
+  listStockItems,
+  listSuppliers,
+  upsertOrder,
+} from "@/lib/reseller/db";
+import { getSupplierAdapter } from "@/lib/reseller/adapters";
+import { sendTelegramAlert } from "@/lib/telegramAlert";
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function summarizeItems(items = []) {
+  if (!Array.isArray(items) || items.length === 0) return "(trống)";
+  const shown = items.slice(0, 3).map((line) => {
+    const s = String(line || "");
+    return s.length > 60 ? `${s.slice(0, 57)}...` : s;
+  });
+  const suffix = items.length > 3 ? `\n   <i>...và ${items.length - 3} dòng khác</i>` : "";
+  return shown.map((s) => `   • <code>${escapeHtml(s)}</code>`).join("\n") + suffix;
+}
+
+async function notifyOrderTelegram(order, productName) {
+  const icon = order.status === "completed" ? "✅" : order.status === "pending" ? "⏳" : "❌";
+  const channelLabel = {
+    datammo_repo: "DataMMO Repository",
+    datammo_service: "DataMMO Service",
+    telegram: "Telegram Bot",
+    api_bridge: "API Bridge",
+  }[order.channel] || order.channel;
+
+  const lines = [
+    `${icon} <b>[RESELLER ORDER - ${escapeHtml(order.status.toUpperCase())}]</b>`,
+    `• Kênh bán: <code>${escapeHtml(channelLabel)}</code>`,
+    `• Mã đơn: <code>${escapeHtml(order.external_order_id)}</code>`,
+    `• Sản phẩm: <b>${escapeHtml(productName || order.sku_key)}</b> (<code>${escapeHtml(order.sku_key)}</code>)`,
+    `• Số lượng: <code>${order.quantity}</code>`,
+    `• Nguồn xuất: <code>${escapeHtml(order.supplier_type || "none")}</code>${order.supplier_order_code ? ` (Mã nguồn: <code>${escapeHtml(order.supplier_order_code)}</code>)` : ""}`,
+  ];
+
+  if (order.cost_amount > 0) {
+    lines.push(`• Giá vốn nguồn: <code>${Number(order.cost_amount).toLocaleString("vi-VN")}</code>`);
+  }
+  if (order.status === "completed") {
+    lines.push(`• Hàng đã giao:\n${summarizeItems(order.delivered_items)}`);
+  } else if (order.error_message) {
+    lines.push(`• Chi tiết lỗi: <code>${escapeHtml(order.error_message)}</code>`);
+  }
+
+  await sendTelegramAlert(lines.join("\n"));
+}
+
+async function resolveRuleTarget(rule, suppliersMap) {
+  const ruleType = String(rule?.type || "").toLowerCase();
+  if (ruleType === "manual" || rule?.supplierId === "manual") {
+    return {
+      supplier: { id: "manual", name: "Kho thủ công", type: "manual", active: true, config: {} },
+      adapter: getSupplierAdapter("manual"),
+    };
+  }
+  if (!rule?.supplierId) return null;
+  const supplier = suppliersMap.get(rule.supplierId) || (await getSupplierById(rule.supplierId, { includeSecrets: true }));
+  if (!supplier || !supplier.active) return null;
+  const adapter = getSupplierAdapter(supplier.type);
+  if (!adapter) return null;
+  return { supplier, adapter };
+}
+
+export async function checkProductStock(skuKeyOrProduct) {
+  const product = typeof skuKeyOrProduct === "string"
+    ? await getProductBySkuKey(skuKeyOrProduct)
+    : skuKeyOrProduct;
+  if (!product || !product.active) {
+    return { ok: false, error: "Sản phẩm không tồn tại hoặc đang tắt", stock: 0, breakdown: [] };
+  }
+
+  const rules = Array.isArray(product.source_priority) && product.source_priority.length > 0
+    ? product.source_priority
+    : [{ type: "manual" }];
+
+  const allSuppliers = await listSuppliers({ includeSecrets: true, activeOnly: true });
+  const suppliersMap = new Map(allSuppliers.map((s) => [s.id, s]));
+
+  let totalStock = 0;
+  const breakdown = [];
+  const seenManual = new Set();
+
+  for (const rule of rules) {
+    const target = await resolveRuleTarget(rule, suppliersMap);
+    if (!target) continue;
+    const { supplier, adapter } = target;
+    if (supplier.type === "manual") {
+      if (seenManual.has(product.id)) continue;
+      seenManual.add(product.id);
+    }
+    try {
+      const count = await adapter.getStockCount(supplier, rule, product);
+      const clean = Math.max(0, Number(count) || 0);
+      totalStock += clean;
+      breakdown.push({
+        supplierId: supplier.id,
+        supplierName: supplier.name,
+        type: supplier.type,
+        productId: rule.productId || "",
+        stock: clean,
+      });
+    } catch (err) {
+      breakdown.push({
+        supplierId: supplier.id,
+        supplierName: supplier.name,
+        type: supplier.type,
+        productId: rule.productId || "",
+        stock: 0,
+        error: err.message,
+      });
+    }
+  }
+
+  return { ok: true, product, stock: totalStock, breakdown };
+}
+
+export async function fulfillOrder({
+  skuKey,
+  quantity = 1,
+  orderId,
+  channel = "api_bridge",
+  extra = {},
+  notifyTelegram = true,
+}) {
+  const qty = Math.max(1, parseInt(quantity, 10) || 1);
+  const extOrderId = String(orderId || `ord_${crypto.randomUUID().slice(0, 12)}`).trim();
+
+  // Idempotency check: never purchase twice for the same external_order_id
+  const existing = await getOrderByExternalId(extOrderId);
+  if (existing && (existing.status === "completed" || existing.status === "pending")) {
+    return { ok: existing.status === "completed", reused: true, order: existing };
+  }
+
+  const product = await getProductBySkuKey(skuKey);
+  if (!product || !product.active) {
+    const failedOrder = await upsertOrder({
+      external_order_id: extOrderId,
+      channel,
+      sku_key: skuKey,
+      quantity: qty,
+      status: "failed",
+      error_message: "Sản phẩm không tồn tại hoặc đang tắt",
+      meta: extra,
+    });
+    if (notifyTelegram) await notifyOrderTelegram(failedOrder, skuKey);
+    return { ok: false, order: failedOrder, error: failedOrder.error_message };
+  }
+
+  const rules = Array.isArray(product.source_priority) && product.source_priority.length > 0
+    ? product.source_priority
+    : [{ type: "manual" }];
+
+  const allSuppliers = await listSuppliers({ includeSecrets: true, activeOnly: true });
+  const suppliersMap = new Map(allSuppliers.map((s) => [s.id, s]));
+
+  const attemptErrors = [];
+  let chosenResult = null;
+  let chosenSupplier = null;
+
+  for (const rule of rules) {
+    const target = await resolveRuleTarget(rule, suppliersMap);
+    if (!target) continue;
+    const { supplier, adapter } = target;
+
+    try {
+      const res = await adapter.purchase(supplier, rule, {
+        product,
+        quantity: qty,
+        orderId: extOrderId,
+        extra,
+      });
+      if (res.ok) {
+        chosenResult = res;
+        chosenSupplier = supplier;
+        break;
+      }
+      attemptErrors.push(`${supplier.name}: ${res.error || "failed"}`);
+    } catch (err) {
+      attemptErrors.push(`${supplier.name}: ${err.message}`);
+    }
+  }
+
+  if (!chosenResult) {
+    const errMsg = attemptErrors.length > 0
+      ? attemptErrors.join(" | ")
+      : "Không có nguồn hàng khả dụng hoặc đã hết tồn kho";
+    const failedOrder = await upsertOrder({
+      external_order_id: extOrderId,
+      channel,
+      product_id: product.id,
+      sku_key: product.sku_key,
+      quantity: qty,
+      status: "failed",
+      error_message: errMsg,
+      meta: extra,
+    });
+    if (notifyTelegram) await notifyOrderTelegram(failedOrder, product.name);
+    return { ok: false, order: failedOrder, error: errMsg };
+  }
+
+  const savedOrder = await upsertOrder({
+    external_order_id: extOrderId,
+    channel,
+    product_id: product.id,
+    sku_key: product.sku_key,
+    quantity: qty,
+    supplier_id: chosenSupplier.id,
+    supplier_type: chosenSupplier.type,
+    supplier_order_code: chosenResult.supplierOrderCode || "",
+    cost_amount: chosenResult.cost || 0,
+    delivered_items: chosenResult.items || [],
+    status: chosenResult.status || "completed",
+    error_message: null,
+    meta: { ...extra },
+  });
+
+  if (notifyTelegram) {
+    await notifyOrderTelegram(savedOrder, product.name);
+  }
+
+  return {
+    ok: savedOrder.status === "completed",
+    order: savedOrder,
+    product,
+  };
+}
+
+export async function refreshPendingOrder(externalOrderId, { notifyTelegram = true } = {}) {
+  const order = await getOrderByExternalId(externalOrderId);
+  if (!order) return { ok: false, error: "Không tìm thấy đơn hàng" };
+  if (order.status === "completed" || !order.supplier_id || !order.supplier_order_code) {
+    return { ok: true, order };
+  }
+
+  const supplier = await getSupplierById(order.supplier_id, { includeSecrets: true });
+  if (!supplier) return { ok: false, error: "Không tìm thấy cấu hình nguồn hàng" };
+  const adapter = getSupplierAdapter(supplier.type);
+  if (!adapter?.lookupOrder) {
+    return { ok: false, error: `Nguồn ${supplier.type} không hỗ trợ tra cứu đơn` };
+  }
+
+  const lookup = await adapter.lookupOrder(supplier, order.supplier_order_code);
+  if (!lookup.ok) return { ok: false, error: lookup.error };
+
+  const items = lookup.items || [];
+  const nextStatus = items.length > 0 || String(lookup.status).toLowerCase() === "completed"
+    ? "completed"
+    : order.status;
+
+  const updated = await upsertOrder({
+    ...order,
+    delivered_items: items.length > 0 ? items : order.delivered_items,
+    status: nextStatus,
+  });
+
+  if (notifyTelegram && updated.status === "completed") {
+    const product = order.product_id ? await getProductById(order.product_id) : null;
+    await notifyOrderTelegram(updated, product?.name || order.sku_key);
+  }
+
+  return { ok: true, order: updated };
+}
+
+export async function syncManualStockToDatammo(productId, supplierId = null) {
+  const product = await getProductById(productId);
+  if (!product) return { ok: false, error: "Không tìm thấy sản phẩm" };
+  if (!product.datammo_product_id) {
+    return { ok: false, error: "Sản phẩm chưa gắn datammo_product_id" };
+  }
+
+  const available = await listStockItems({ productId: product.id, status: "available", limit: 500 });
+  if (available.length === 0) {
+    return { ok: false, error: "Kho thủ công đang trống (0 dòng)" };
+  }
+
+  let supplier = supplierId ? await getSupplierById(supplierId, { includeSecrets: true }) : null;
+  if (!supplier) {
+    const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
+    supplier = all.find((s) => s.type === "datammo") || { type: "datammo", config: {} };
+  }
+
+  const adapter = getSupplierAdapter("datammo");
+  const lines = available.map((row) => row.content);
+  const res = await adapter.uploadInventory(supplier, product.datammo_product_id, {
+    variantId: product.datammo_variant_id || undefined,
+    lines,
+  });
+
+  if (!res.ok) {
+    return { ok: false, error: res.data?.message || `DataMMO HTTP ${res.status}`, data: res.data };
+  }
+
+  await sendTelegramAlert(
+    `📤 <b>[DataMMO Inventory Sync]</b>\n` +
+    `• Sản phẩm: <b>${escapeHtml(product.name)}</b>\n` +
+    `• Đã đẩy: <code>${lines.length}</code> dòng lên DataMMO (<code>${escapeHtml(product.datammo_product_id)}</code>)`
+  );
+
+  return { ok: true, pushedCount: lines.length, data: res.data };
+}
+
+export { countManualStock };

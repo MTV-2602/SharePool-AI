@@ -37,6 +37,8 @@ const PUBLIC_API_PATHS = [
   "/api/telegram/setup",
   "/api/client-keys/check",
   "/api/client-keys/download-tool",
+  "/api/reseller/input",
+  "/api/reseller/bridge",
 ];
 
 // Public top-level prefixes (LLM API endpoints with their own API key auth).

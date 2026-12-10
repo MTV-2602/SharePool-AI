@@ -1,0 +1,196 @@
+import crypto from "node:crypto";
+
+const DEFAULT_BASE_URL = "https://apiv2.dmobot.store";
+
+function normalizeBaseUrl(supplier) {
+  return String(supplier?.config?.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
+}
+
+function getCredentials(supplier) {
+  const apiId = String(supplier?.config?.apiId || "").trim();
+  const apiSecret = String(supplier?.config?.apiSecret || "").trim();
+  if (!apiId) throw new Error("Thiếu Dmobot X-Tele-API-ID");
+  return { apiId, apiSecret };
+}
+
+function buildSignedHeaders(supplier, rawBody = "", extra = {}) {
+  const { apiId, apiSecret } = getCredentials(supplier);
+  const headers = {
+    "X-Tele-API-ID": apiId,
+    ...extra,
+  };
+  if (apiSecret) {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const nonce = crypto.randomBytes(12).toString("hex");
+    const sig = crypto
+      .createHmac("sha256", apiSecret)
+      .update(`${timestamp}|${nonce}|${rawBody}`, "utf8")
+      .digest("hex");
+    headers["X-Timestamp"] = timestamp;
+    headers["X-Nonce"] = nonce;
+    headers["X-Signature"] = sig;
+  }
+  return headers;
+}
+
+async function fetchJson(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    signal: AbortSignal.timeout(Number(options.timeoutMs) || 20000),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { ok: res.ok, status: res.status, data: json };
+}
+
+function extractItems(data) {
+  const list = data?.accounts || data?.items || data?.data?.accounts || [];
+  if (Array.isArray(list)) {
+    return list
+      .map((entry) => (typeof entry === "string" ? entry : entry?.raw || entry?.account || JSON.stringify(entry)))
+      .filter(Boolean);
+  }
+  if (typeof data?.content === "string" && data.content.trim()) {
+    return data.content.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+export const dmobotAdapter = {
+  type: "dmobot",
+  label: "Dmobot Partner API (v1)",
+
+  async getBalance(supplier) {
+    const base = normalizeBaseUrl(supplier);
+    const { ok, status, data } = await fetchJson(`${base}/api/tele-balance`, {
+      headers: buildSignedHeaders(supplier, ""),
+    });
+    if (!ok || data?.ok === false) {
+      return { ok: false, error: data?.detail || data?.error || data?.message || `HTTP ${status}` };
+    }
+    return {
+      ok: true,
+      balance: data?.balance ?? data?.wallet_balance ?? 0,
+      currency: data?.currency || "VND",
+      raw: data,
+    };
+  },
+
+  async listProducts(supplier) {
+    const base = normalizeBaseUrl(supplier);
+    const { ok, status, data } = await fetchJson(`${base}/api/tele-products`, {
+      headers: buildSignedHeaders(supplier, ""),
+    });
+    if (!ok || data?.ok === false) {
+      return { ok: false, error: data?.detail || data?.error || `HTTP ${status}`, products: [] };
+    }
+    const rawList = Array.isArray(data) ? data : (data?.products || data?.items || data?.data || []);
+    const products = rawList.map((p) => ({
+      id: p.public_id || p.id || p.code,
+      name: p.name || p.title || p.public_id,
+      price: Number(p.price ?? p.unit_price ?? 0),
+      currency: p.currency || "VND",
+      stock: Number(p.stock ?? p.available ?? p.quantity ?? 0),
+    }));
+    return { ok: true, products };
+  },
+
+  async getStockCount(supplier, rule) {
+    if (!rule?.productId) return 0;
+    const base = normalizeBaseUrl(supplier);
+    const { ok, data } = await fetchJson(
+      `${base}/api/tele-products/${encodeURIComponent(rule.productId)}`,
+      { headers: buildSignedHeaders(supplier, "") }
+    );
+    if (ok && data) {
+      const target = data?.product || data?.data || data;
+      const stockVal = target?.stock ?? target?.available ?? target?.quantity;
+      if (stockVal !== undefined && stockVal !== null) {
+        return Math.max(0, Number(stockVal) || 0);
+      }
+    }
+    const list = await this.listProducts(supplier);
+    const found = list.products?.find((p) => p.id === rule.productId);
+    return Math.max(0, Number(found?.stock) || 0);
+  },
+
+  async purchase(supplier, rule, { quantity, orderId }) {
+    const base = normalizeBaseUrl(supplier);
+    const { apiSecret } = getCredentials(supplier);
+    if (!apiSecret) {
+      return { ok: false, status: "failed", items: [], error: "Thiếu Dmobot API Secret để ký HMAC" };
+    }
+    const productId = String(rule?.productId || "").trim();
+    if (!productId) {
+      return { ok: false, status: "failed", items: [], error: "Thiếu public_id sản phẩm Dmobot" };
+    }
+
+    const rawBody = JSON.stringify({
+      id: productId,
+      quantity: Math.max(1, Number(quantity) || 1),
+    });
+
+    const headers = buildSignedHeaders(supplier, rawBody, {
+      "Content-Type": "application/json",
+      "Idempotency-Key": String(orderId).slice(0, 120),
+    });
+
+    const { ok, status, data } = await fetchJson(`${base}/api/tele-product/buy`, {
+      method: "POST",
+      headers,
+      body: rawBody,
+    });
+
+    if (status === 202) {
+      return {
+        ok: true,
+        status: "pending",
+        items: [],
+        supplierOrderCode: data?.order_code || "",
+        cost: Number(data?.total || 0),
+        raw: data,
+      };
+    }
+
+    if (!ok || data?.ok === false) {
+      return {
+        ok: false,
+        status: "failed",
+        items: [],
+        error: data?.error || data?.detail || data?.message || `Dmobot HTTP ${status}`,
+      };
+    }
+
+    const items = extractItems(data);
+    return {
+      ok: true,
+      status: items.length > 0 ? "completed" : String(data?.status || "completed"),
+      items,
+      supplierOrderCode: data?.order_code || "",
+      cost: Number(data?.total || 0),
+      raw: data,
+    };
+  },
+
+  async lookupOrder(supplier, orderCode) {
+    const base = normalizeBaseUrl(supplier);
+    const { ok, status, data } = await fetchJson(
+      `${base}/api/tele-order/${encodeURIComponent(orderCode)}`,
+      { headers: buildSignedHeaders(supplier, "") }
+    );
+    if (!ok || data?.ok === false) {
+      return { ok: false, error: data?.error || data?.detail || `HTTP ${status}` };
+    }
+    return {
+      ok: true,
+      status: data?.status || "unknown",
+      items: extractItems(data),
+      raw: data,
+    };
+  },
+};

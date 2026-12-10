@@ -1,0 +1,910 @@
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { Card, Button, Badge, Input } from "@/shared/components";
+import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+
+const ADAPTER_LABELS = {
+  manual: "Kho thủ công (SQLite)",
+  canboso: "Canboso Buyer API",
+  dmobot: "Dmobot Partner API",
+  datammo: "DataMMO API (v1)",
+  http_generic: "HTTP/JSON Tùy chỉnh",
+};
+
+export default function ResellerPage() {
+  const [tab, setTab] = useState("products"); // products | stock | suppliers | datammo | orders
+  const [origin, setOrigin] = useState("https://ainoname.site");
+  const { copied, copy } = useCopyToClipboard(2000);
+
+  const [suppliers, setSuppliers] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [stockItems, setStockItems] = useState([]);
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [stockText, setStockText] = useState("");
+  const [stockCheckResult, setStockCheckResult] = useState({});
+  const [statusMsg, setStatusMsg] = useState("");
+
+  // Supplier form
+  const [supForm, setSupForm] = useState({
+    name: "",
+    type: "canboso",
+    baseUrl: "",
+    apiKey: "",
+    apiId: "",
+    apiSecret: "",
+    apiToken: "",
+    stockUrl: "",
+    buyUrl: "",
+    stockField: "sum",
+    itemsField: "data",
+  });
+  const [supTestResult, setSupTestResult] = useState({});
+  const [supCatalog, setSupCatalog] = useState({});
+
+  // Product form
+  const [prodForm, setProdForm] = useState({
+    id: "",
+    name: "",
+    sku_key: "",
+    category: "",
+    selling_price: 0,
+    datammo_product_id: "",
+    datammo_variant_id: "",
+    response_format: "taphoammo",
+    sourceRulesJson: JSON.stringify([{ type: "manual" }], null, 2),
+  });
+
+  // DataMMO panel
+  const [datammoState, setDatammoState] = useState({ loading: false, data: null });
+  const [deliverModal, setDeliverModal] = useState({ orderId: "", content: "" });
+
+  useEffect(() => {
+    if (typeof window !== "undefined") setOrigin(window.location.origin);
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [supRes, prodRes, ordRes] = await Promise.all([
+        fetch("/api/reseller/suppliers", { cache: "no-store" }),
+        fetch("/api/reseller/products", { cache: "no-store" }),
+        fetch("/api/reseller/orders?limit=50", { cache: "no-store" }),
+      ]);
+      const [supData, prodData, ordData] = await Promise.all([
+        supRes.json(),
+        prodRes.json(),
+        ordRes.json(),
+      ]);
+      if (supRes.ok) setSuppliers(supData.suppliers || []);
+      if (prodRes.ok) {
+        const list = prodData.products || [];
+        setProducts(list);
+        if (list.length > 0 && !selectedProductId) setSelectedProductId(list[0].id);
+      }
+      if (ordRes.ok) setOrders(ordData.orders || []);
+    } catch (e) {
+      setStatusMsg(`Lỗi tải dữ liệu: ${e.message}`);
+    }
+  }, [selectedProductId]);
+
+  const loadStock = useCallback(async (productId) => {
+    if (!productId) { setStockItems([]); return; }
+    const res = await fetch(`/api/reseller/stock?product_id=${encodeURIComponent(productId)}&status=all&limit=200`, { cache: "no-store" });
+    const data = await res.json();
+    if (res.ok) setStockItems(data.items || []);
+  }, []);
+
+  const loadDatammo = useCallback(async () => {
+    setDatammoState((s) => ({ ...s, loading: true }));
+    try {
+      const res = await fetch("/api/reseller/datammo?status=WAITING", { cache: "no-store" });
+      const data = await res.json();
+      setDatammoState({ loading: false, data });
+    } catch (e) {
+      setDatammoState({ loading: false, data: { ok: false, error: e.message } });
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (tab === "stock" && selectedProductId) loadStock(selectedProductId);
+    if (tab === "datammo") loadDatammo();
+  }, [tab, selectedProductId, loadStock, loadDatammo]);
+
+  const handleSaveProduct = async (e) => {
+    e.preventDefault();
+    setStatusMsg("");
+    let parsedRules;
+    try {
+      parsedRules = JSON.parse(prodForm.sourceRulesJson || "[]");
+      if (!Array.isArray(parsedRules)) throw new Error("source_priority phải là mảng JSON");
+    } catch (err) {
+      setStatusMsg(`Lỗi JSON nguồn ưu tiên: ${err.message}`);
+      return;
+    }
+    const method = prodForm.id ? "PATCH" : "POST";
+    const res = await fetch("/api/reseller/products", {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(prodForm.id ? { id: prodForm.id } : {}),
+        name: prodForm.name,
+        sku_key: prodForm.sku_key,
+        category: prodForm.category,
+        selling_price: Number(prodForm.selling_price || 0),
+        datammo_product_id: prodForm.datammo_product_id,
+        datammo_variant_id: prodForm.datammo_variant_id,
+        response_format: prodForm.response_format,
+        source_priority: parsedRules,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStatusMsg(`Lỗi lưu sản phẩm: ${data.error}`);
+      return;
+    }
+    setProdForm({
+      id: "",
+      name: "",
+      sku_key: "",
+      category: "",
+      selling_price: 0,
+      datammo_product_id: "",
+      datammo_variant_id: "",
+      response_format: "taphoammo",
+      sourceRulesJson: JSON.stringify([{ type: "manual" }], null, 2),
+    });
+    setStatusMsg("Đã lưu sản phẩm!");
+    await loadAll();
+  };
+
+  const handleAddSupplier = async (e) => {
+    e.preventDefault();
+    setStatusMsg("");
+    const config = {};
+    if (supForm.baseUrl) config.baseUrl = supForm.baseUrl.trim();
+    if (supForm.apiKey) config.apiKey = supForm.apiKey.trim();
+    if (supForm.apiId) config.apiId = supForm.apiId.trim();
+    if (supForm.apiSecret) config.apiSecret = supForm.apiSecret.trim();
+    if (supForm.apiToken) config.apiToken = supForm.apiToken.trim();
+    if (supForm.stockUrl) config.stockUrl = supForm.stockUrl.trim();
+    if (supForm.buyUrl) config.buyUrl = supForm.buyUrl.trim();
+    if (supForm.type === "http_generic") {
+      config.stockField = supForm.stockField || "sum";
+      config.itemsField = supForm.itemsField || "data";
+    }
+
+    const res = await fetch("/api/reseller/suppliers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: supForm.name || ADAPTER_LABELS[supForm.type],
+        type: supForm.type,
+        config,
+        active: true,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setStatusMsg(`Lỗi thêm nguồn: ${data.error}`);
+      return;
+    }
+    setSupForm({
+      name: "",
+      type: supForm.type,
+      baseUrl: "",
+      apiKey: "",
+      apiId: "",
+      apiSecret: "",
+      apiToken: "",
+      stockUrl: "",
+      buyUrl: "",
+      stockField: "sum",
+      itemsField: "data",
+    });
+    setStatusMsg("Đã thêm nguồn hàng mới!");
+    await loadAll();
+  };
+
+  const handleTestSupplier = async (id) => {
+    const res = await fetch(`/api/reseller/suppliers?action=test&id=${encodeURIComponent(id)}`);
+    const data = await res.json();
+    setSupTestResult((prev) => ({ ...prev, [id]: data }));
+  };
+
+  const handleLoadSupplierProducts = async (id) => {
+    const res = await fetch(`/api/reseller/suppliers?action=products&id=${encodeURIComponent(id)}`);
+    const data = await res.json();
+    setSupCatalog((prev) => ({ ...prev, [id]: data }));
+  };
+
+  const handleAddStock = async (e) => {
+    e.preventDefault();
+    if (!selectedProductId || !stockText.trim()) return;
+    const res = await fetch("/api/reseller/stock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ product_id: selectedProductId, text: stockText }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setStockText("");
+      setStatusMsg(`Đã nạp ${data.added} dòng hàng vào kho thủ công.`);
+      await Promise.all([loadStock(selectedProductId), loadAll()]);
+    } else {
+      setStatusMsg(`Lỗi nạp kho: ${data.error}`);
+    }
+  };
+
+  const handleCheckStock = async (skuKey) => {
+    const res = await fetch(`/api/reseller/products?action=stock&sku_key=${encodeURIComponent(skuKey)}`);
+    const data = await res.json();
+    setStockCheckResult((prev) => ({ ...prev, [skuKey]: data }));
+  };
+
+  const appendRuleToProduct = (rule) => {
+    try {
+      const current = JSON.parse(prodForm.sourceRulesJson || "[]");
+      current.push(rule);
+      setProdForm((p) => ({ ...p, sourceRulesJson: JSON.stringify(current, null, 2) }));
+      setTab("products");
+      setStatusMsg("Đã thêm rule nguồn vào form Sản phẩm.");
+    } catch {
+      setStatusMsg("JSON nguồn ưu tiên hiện tại chưa hợp lệ.");
+    }
+  };
+
+  const handleDatammoAction = async (payload) => {
+    const res = await fetch("/api/reseller/datammo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    setStatusMsg(res.ok ? "Thao tác DataMMO thành công!" : `Lỗi DataMMO: ${data.error || JSON.stringify(data)}`);
+    await loadDatammo();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">Kho Hàng &amp; Cầu Bán DataMMO / Telegram</h1>
+          <p className="text-sm text-text-muted">
+            Quản lý nguồn hàng đa kênh (Thủ công, Canboso, Dmobot, DataMMO, HTTP tùy chỉnh) và xuất hàng tự động kèm thông báo Telegram.
+          </p>
+        </div>
+        <Button variant="secondary" icon="refresh" onClick={loadAll}>
+          Làm mới
+        </Button>
+      </div>
+
+      {statusMsg && (
+        <div className="px-4 py-2 rounded-lg border border-primary/30 bg-primary/10 text-sm">
+          {statusMsg}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2 border-b border-border pb-3">
+        {[
+          { id: "products", label: "Sản phẩm & Link DataMMO" },
+          { id: "stock", label: "Kho thủ công" },
+          { id: "suppliers", label: "Nguồn API (Suppliers)" },
+          { id: "datammo", label: "DataMMO Seller" },
+          { id: "orders", label: "Lịch sử Đơn hàng" },
+        ].map((t) => (
+          <Button
+            key={t.id}
+            size="sm"
+            variant={tab === t.id ? "primary" : "ghost"}
+            onClick={() => setTab(t.id)}
+          >
+            {t.label}
+          </Button>
+        ))}
+      </div>
+
+      {/* TAB 1: PRODUCTS */}
+      {tab === "products" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Card className="p-4 lg:col-span-1">
+            <h2 className="font-semibold mb-3">{prodForm.id ? "Sửa sản phẩm" : "Tạo sản phẩm bán mới"}</h2>
+            <form onSubmit={handleSaveProduct} className="space-y-3">
+              <Input
+                label="Tên sản phẩm / Phân loại"
+                value={prodForm.name}
+                onChange={(e) => setProdForm({ ...prodForm, name: e.target.value })}
+                placeholder="VD: ChatGPT Plus 1 Tháng"
+                required
+              />
+              <Input
+                label="Mã SKU / Key (?key=...)"
+                value={prodForm.sku_key}
+                onChange={(e) => setProdForm({ ...prodForm, sku_key: e.target.value })}
+                placeholder="VD: chatgpt_plus_1m"
+                required
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  label="Danh mục"
+                  value={prodForm.category}
+                  onChange={(e) => setProdForm({ ...prodForm, category: e.target.value })}
+                  placeholder="chatgpt / key..."
+                />
+                <Input
+                  label="Giá bán (VND)"
+                  type="number"
+                  value={prodForm.selling_price}
+                  onChange={(e) => setProdForm({ ...prodForm, selling_price: e.target.value })}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <Input
+                  label="DataMMO Product ID (tùy chọn)"
+                  value={prodForm.datammo_product_id}
+                  onChange={(e) => setProdForm({ ...prodForm, datammo_product_id: e.target.value })}
+                  placeholder="UUID sản phẩm trên DataMMO"
+                />
+                <Input
+                  label="DataMMO Variant ID"
+                  value={prodForm.datammo_variant_id}
+                  onChange={(e) => setProdForm({ ...prodForm, datammo_variant_id: e.target.value })}
+                  placeholder="UUID phân loại"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Định dạng trả về API Repository</label>
+                <select
+                  value={prodForm.response_format}
+                  onChange={(e) => setProdForm({ ...prodForm, response_format: e.target.value })}
+                  className="w-full rounded-lg border border-border bg-bg-secondary px-3 py-2 text-sm"
+                >
+                  <option value="taphoammo">DataMMO / TapHoaMMO ({`{"sum": N}`}, [{`{"product": "..."}`}])</option>
+                  <option value="plain_json">Plain JSON ({`{"success": true, "items": [...]}`})</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Thứ tự ưu tiên nguồn (JSON Array)
+                </label>
+                <textarea
+                  rows={5}
+                  value={prodForm.sourceRulesJson}
+                  onChange={(e) => setProdForm({ ...prodForm, sourceRulesJson: e.target.value })}
+                  className="w-full rounded-lg border border-border bg-bg-secondary p-2 font-mono text-xs"
+                />
+                <p className="text-[11px] text-text-muted mt-1">
+                  VD: <code>{`[{"type":"manual"},{"supplierId":"sup_xxx","productId":"SP-01"}]`}</code>
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Button type="submit" fullWidth>{prodForm.id ? "Cập nhật" : "Tạo sản phẩm"}</Button>
+                {prodForm.id && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={() =>
+                      setProdForm({
+                        id: "",
+                        name: "",
+                        sku_key: "",
+                        category: "",
+                        selling_price: 0,
+                        datammo_product_id: "",
+                        datammo_variant_id: "",
+                        response_format: "taphoammo",
+                        sourceRulesJson: JSON.stringify([{ type: "manual" }], null, 2),
+                      })
+                    }
+                  >
+                    Hủy
+                  </Button>
+                )}
+              </div>
+            </form>
+          </Card>
+
+          <div className="lg:col-span-2 space-y-4">
+            {products.length === 0 ? (
+              <Card className="p-6 text-center text-sm text-text-muted">
+                Chưa có sản phẩm nào. Tạo sản phẩm bên trái để lấy 2 URL gắn vào DataMMO Repository.
+              </Card>
+            ) : (
+              products.map((p) => {
+                const stockUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
+                const buyUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
+                const check = stockCheckResult[p.sku_key];
+                return (
+                  <Card key={p.id} className="p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-base">{p.name}</span>
+                          <Badge variant={p.active ? "success" : "default"}>{p.active ? "Active" : "Paused"}</Badge>
+                          <code className="text-xs px-2 py-0.5 rounded bg-sidebar">{p.sku_key}</code>
+                        </div>
+                        <p className="text-xs text-text-muted mt-1">
+                          Kho thủ công: <b>{p.manual_stock}</b> · Nguồn ưu tiên: <b>{p.source_priority?.length || 0}</b> · Format: <code>{p.response_format}</code>
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => handleCheckStock(p.sku_key)}>
+                          Check tồn tổng
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setSelectedProductId(p.id);
+                            setTab("stock");
+                          }}
+                        >
+                          Nạp kho tay
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setProdForm({
+                              id: p.id,
+                              name: p.name,
+                              sku_key: p.sku_key,
+                              category: p.category || "",
+                              selling_price: p.selling_price || 0,
+                              datammo_product_id: p.datammo_product_id || "",
+                              datammo_variant_id: p.datammo_variant_id || "",
+                              response_format: p.response_format || "taphoammo",
+                              sourceRulesJson: JSON.stringify(p.source_priority || [{ type: "manual" }], null, 2),
+                            })
+                          }
+                        >
+                          Sửa
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            await fetch(`/api/reseller/products?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
+                            loadAll();
+                          }}
+                        >
+                          Xóa
+                        </Button>
+                      </div>
+                    </div>
+
+                    {check && (
+                      <div className="text-xs p-2 rounded bg-sidebar/60 border border-border">
+                        Tổng tồn: <b>{check.stock}</b> —{" "}
+                        {(check.breakdown || []).map((b) => `${b.supplierName}: ${b.stock}${b.error ? ` (${b.error})` : ""}`).join(" | ")}
+                      </div>
+                    )}
+
+                    <div className="space-y-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        <span className="w-36 shrink-0 text-text-muted">URL Tồn kho:</span>
+                        <Input value={stockUrl} readOnly className="flex-1 font-mono text-xs" />
+                        <Button size="sm" variant="secondary" onClick={() => copy(stockUrl, `stk_${p.id}`)}>
+                          {copied === `stk_${p.id}` ? "Đã chép" : "Copy"}
+                        </Button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-36 shrink-0 text-text-muted">URL Mua/Thanh toán:</span>
+                        <Input value={buyUrl} readOnly className="flex-1 font-mono text-xs" />
+                        <Button size="sm" variant="secondary" onClick={() => copy(buyUrl, `buy_${p.id}`)}>
+                          {copied === `buy_${p.id}` ? "Đã chép" : "Copy"}
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: MANUAL STOCK */}
+      {tab === "stock" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Card className="p-4 space-y-3">
+            <h2 className="font-semibold">Nạp kho thủ công (Mọi định dạng)</h2>
+            <div>
+              <label className="block text-xs font-medium mb-1">Chọn sản phẩm</label>
+              <select
+                value={selectedProductId}
+                onChange={(e) => setSelectedProductId(e.target.value)}
+                className="w-full rounded-lg border border-border bg-bg-secondary px-3 py-2 text-sm"
+              >
+                {products.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.sku_key}) — tồn: {p.manual_stock}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <form onSubmit={handleAddStock} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Danh sách hàng (mỗi dòng 1 item)</label>
+                <textarea
+                  rows={8}
+                  value={stockText}
+                  onChange={(e) => setStockText(e.target.value)}
+                  placeholder={"email1@domain.com|pass1|2fa\nck-key-123\nnội dung bất kỳ..."}
+                  className="w-full rounded-lg border border-border bg-bg-secondary p-2 font-mono text-xs"
+                />
+              </div>
+              <Button type="submit" fullWidth disabled={!selectedProductId || !stockText.trim()}>
+                Nạp vào kho
+              </Button>
+            </form>
+          </Card>
+
+          <Card className="p-4 lg:col-span-2">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="font-semibold">Danh sách dòng hàng ({stockItems.length})</h2>
+              <Button size="sm" variant="ghost" onClick={() => loadStock(selectedProductId)}>Tải lại</Button>
+            </div>
+            <div className="space-y-2 max-h-[500px] overflow-y-auto">
+              {stockItems.map((item) => (
+                <div key={item.id} className="flex items-center justify-between gap-2 p-2 rounded border border-border text-xs">
+                  <div className="min-w-0 flex-1">
+                    <Badge variant={item.status === "available" ? "success" : "default"} className="mr-2">
+                      {item.status}
+                    </Badge>
+                    <code className="break-all">{item.content}</code>
+                    {item.order_id && <span className="ml-2 text-text-muted">({item.order_id})</span>}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={async () => {
+                      await fetch(`/api/reseller/stock?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
+                      loadStock(selectedProductId);
+                      loadAll();
+                    }}
+                  >
+                    Xóa
+                  </Button>
+                </div>
+              ))}
+              {stockItems.length === 0 && <p className="text-sm text-text-muted">Kho sản phẩm này đang trống.</p>}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: SUPPLIERS */}
+      {tab === "suppliers" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <Card className="p-4">
+            <h2 className="font-semibold mb-3">Thêm nguồn hàng API</h2>
+            <form onSubmit={handleAddSupplier} className="space-y-3">
+              <Input
+                label="Tên gợi nhớ"
+                value={supForm.name}
+                onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
+                placeholder="VD: Canboso Chính / Dmobot"
+              />
+              <div>
+                <label className="block text-xs font-medium mb-1">Loại Adapter</label>
+                <select
+                  value={supForm.type}
+                  onChange={(e) => setSupForm({ ...supForm, type: e.target.value })}
+                  className="w-full rounded-lg border border-border bg-bg-secondary px-3 py-2 text-sm"
+                >
+                  <option value="canboso">Canboso Buyer API (canboso.com)</option>
+                  <option value="dmobot">Dmobot Partner API (apiv2.dmobot.store)</option>
+                  <option value="datammo">DataMMO API (datammo.com/api/v1)</option>
+                  <option value="http_generic">HTTP / JSON Tùy chỉnh (Mở rộng web mới)</option>
+                </select>
+              </div>
+
+              <Input
+                label="Base URL (để trống dùng mặc định)"
+                value={supForm.baseUrl}
+                onChange={(e) => setSupForm({ ...supForm, baseUrl: e.target.value })}
+                placeholder={
+                  supForm.type === "canboso" ? "https://canboso.com"
+                    : supForm.type === "dmobot" ? "https://apiv2.dmobot.store"
+                    : supForm.type === "datammo" ? "https://datammo.com/api/v1"
+                    : "https://..."
+                }
+              />
+
+              {supForm.type === "canboso" && (
+                <Input
+                  label="Canboso Buyer Key (tgb_...)"
+                  type="password"
+                  value={supForm.apiKey}
+                  onChange={(e) => setSupForm({ ...supForm, apiKey: e.target.value })}
+                  required
+                />
+              )}
+
+              {supForm.type === "dmobot" && (
+                <>
+                  <Input
+                    label="X-Tele-API-ID"
+                    value={supForm.apiId}
+                    onChange={(e) => setSupForm({ ...supForm, apiId: e.target.value })}
+                    required
+                  />
+                  <Input
+                    label="API Secret (ký HMAC-SHA256)"
+                    type="password"
+                    value={supForm.apiSecret}
+                    onChange={(e) => setSupForm({ ...supForm, apiSecret: e.target.value })}
+                    required
+                  />
+                </>
+              )}
+
+              {supForm.type === "datammo" && (
+                <Input
+                  label="DataMMO Token (để trống nếu dùng DATAMMO_API_TOKEN trong .env.local)"
+                  type="password"
+                  value={supForm.apiToken}
+                  onChange={(e) => setSupForm({ ...supForm, apiToken: e.target.value })}
+                />
+              )}
+
+              {supForm.type === "http_generic" && (
+                <>
+                  <Input
+                    label="Stock URL Template"
+                    value={supForm.stockUrl}
+                    onChange={(e) => setSupForm({ ...supForm, stockUrl: e.target.value })}
+                    placeholder="https://site.com/api/stock?id={product_id}&key={apiKey}"
+                  />
+                  <Input
+                    label="Buy URL Template"
+                    value={supForm.buyUrl}
+                    onChange={(e) => setSupForm({ ...supForm, buyUrl: e.target.value })}
+                    placeholder="https://site.com/api/buy?id={product_id}&qty={quantity}&order_id={order_id}"
+                  />
+                  <Input
+                    label="API Key (tùy chọn)"
+                    type="password"
+                    value={supForm.apiKey}
+                    onChange={(e) => setSupForm({ ...supForm, apiKey: e.target.value })}
+                  />
+                </>
+              )}
+
+              <Button type="submit" fullWidth>Lưu nguồn hàng</Button>
+            </form>
+          </Card>
+
+          <div className="lg:col-span-2 space-y-4">
+            {suppliers.map((s) => {
+              const testRes = supTestResult[s.id];
+              const cat = supCatalog[s.id];
+              return (
+                <Card key={s.id} className="p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-semibold">{s.name}</span>
+                      <Badge className="ml-2">{s.type}</Badge>
+                      <code className="ml-2 text-xs text-text-muted">{s.id}</code>
+                    </div>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => handleTestSupplier(s.id)}>
+                        Test / Số dư
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => handleLoadSupplierProducts(s.id)}>
+                        Xem SP nguồn
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={async () => {
+                          await fetch(`/api/reseller/suppliers?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
+                          loadAll();
+                        }}
+                      >
+                        Xóa
+                      </Button>
+                    </div>
+                  </div>
+
+                  {testRes && (
+                    <div className="text-xs p-2 rounded bg-sidebar border border-border">
+                      {testRes.ok
+                        ? `✅ Kết nối OK · Số dư: ${testRes.balance ?? "-"} ${testRes.currency || ""}`
+                        : `❌ Lỗi: ${testRes.error}`}
+                    </div>
+                  )}
+
+                  {cat && (
+                    <div className="text-xs p-2 rounded bg-sidebar/50 border border-border max-h-56 overflow-y-auto space-y-1">
+                      {!cat.ok ? (
+                        <span className="text-red-500">Lỗi tải sản phẩm: {cat.error}</span>
+                      ) : (
+                        (cat.products || []).map((cp) => (
+                          <div key={cp.id} className="flex items-center justify-between gap-2 py-1 border-b border-border/40">
+                            <span>
+                              <b>{cp.name}</b> · ID: <code>{cp.id}</code> · Giá: {cp.price} · Tồn: {cp.stock ?? "N/A"}
+                            </span>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                appendRuleToProduct({
+                                  supplierId: s.id,
+                                  type: s.type,
+                                  productId: cp.id,
+                                  ...(cp.productType ? { productType: cp.productType } : {}),
+                                })
+                              }
+                            >
+                              + Gắn vào SP đang sửa
+                            </Button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </Card>
+              );
+            })}
+            {suppliers.length === 0 && (
+              <Card className="p-6 text-center text-sm text-text-muted">
+                Chưa thêm nguồn API ngoài nào. Bạn vẫn dùng được Kho thủ công ngay lập tức.
+              </Card>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: DATAMMO SELLER */}
+      {tab === "datammo" && (
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="font-semibold">Tài khoản DataMMO Seller</h2>
+              {datammoState.loading ? (
+                <p className="text-xs text-text-muted">Đang đọc từ datammo.com...</p>
+              ) : datammoState.data?.ok ? (
+                <p className="text-sm mt-1">
+                  User: <b>{datammoState.data.profile?.username}</b> · Số dư:{" "}
+                  <b>{Number(datammoState.data.profile?.walletBalance || 0).toLocaleString("vi-VN")}</b>
+                </p>
+              ) : (
+                <p className="text-xs text-red-500">{datammoState.data?.profileError || datammoState.data?.error || "Chưa kết nối"}</p>
+              )}
+            </div>
+            <Button size="sm" variant="secondary" onClick={loadDatammo}>Làm mới DataMMO</Button>
+          </Card>
+
+          <Card className="p-4 space-y-3">
+            <h3 className="font-semibold text-sm">Đẩy nhanh tồn kho thủ công lên sản phẩm DataMMO</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {products.filter((p) => p.datammo_product_id).map((p) => (
+                <div key={p.id} className="flex items-center justify-between p-2 rounded border border-border text-xs">
+                  <span><b>{p.name}</b> ({p.manual_stock} dòng) → <code>{p.datammo_product_id}</code></span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => handleDatammoAction({ action: "sync_product", local_product_id: p.id })}
+                  >
+                    Đẩy kho lên DataMMO
+                  </Button>
+                </div>
+              ))}
+              {products.filter((p) => p.datammo_product_id).length === 0 && (
+                <p className="text-xs text-text-muted">Chưa có sản phẩm nào gắn DataMMO Product ID.</p>
+              )}
+            </div>
+          </Card>
+
+          <Card className="p-4 space-y-2">
+            <h3 className="font-semibold text-sm">Service Orders đang WAITING trên DataMMO ({datammoState.data?.serviceOrders?.length || 0})</h3>
+            {(datammoState.data?.serviceOrders || []).map((ord) => (
+              <div key={ord.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-border text-xs">
+                <div>
+                  <code>{ord.id}</code> · {ord.productTitle || ord.productId} x{ord.quantity} · Note: {ord.personalNote || "-"}
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => handleDatammoAction({ action: "accept_service_order", order_id: ord.id })}
+                  >
+                    Accept
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={() => setDeliverModal({ orderId: ord.id, content: "" })}
+                  >
+                    Giao hàng
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {deliverModal.orderId && (
+              <div className="p-3 rounded border border-primary/40 bg-primary/5 space-y-2 mt-2">
+                <p className="text-xs font-medium">Giao đơn dịch vụ <code>{deliverModal.orderId}</code></p>
+                <textarea
+                  rows={3}
+                  value={deliverModal.content}
+                  onChange={(e) => setDeliverModal({ ...deliverModal, content: e.target.value })}
+                  placeholder="Nhập nội dung giao cho khách..."
+                  className="w-full rounded border border-border bg-bg-secondary p-2 text-xs"
+                />
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      await handleDatammoAction({
+                        action: "deliver_service_order",
+                        order_id: deliverModal.orderId,
+                        content: deliverModal.content,
+                      });
+                      setDeliverModal({ orderId: "", content: "" });
+                    }}
+                  >
+                    Xác nhận giao
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setDeliverModal({ orderId: "", content: "" })}>
+                    Hủy
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 5: ORDERS */}
+      {tab === "orders" && (
+        <Card className="p-4 space-y-2">
+          <div className="flex items-center justify-between mb-2">
+            <h2 className="font-semibold">Lịch sử đơn hàng ({orders.length})</h2>
+            <Button size="sm" variant="ghost" onClick={loadAll}>Tải lại</Button>
+          </div>
+          {orders.map((o) => (
+            <div key={o.id} className="p-3 rounded border border-border text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <Badge variant={o.status === "completed" ? "success" : o.status === "pending" ? "warning" : "error"}>
+                    {o.status}
+                  </Badge>
+                  <code className="ml-2 font-semibold">{o.external_order_id}</code>
+                  <span className="ml-2 text-text-muted">[{o.channel}] · {o.sku_key} x{o.quantity} · Nguồn: {o.supplier_type || "-"}</span>
+                </div>
+                {o.status === "pending" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={async () => {
+                      await fetch("/api/reseller/orders", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "refresh", external_order_id: o.external_order_id }),
+                      });
+                      loadAll();
+                    }}
+                  >
+                    Tra cứu lại
+                  </Button>
+                )}
+              </div>
+              {o.delivered_items?.length > 0 && (
+                <pre className="bg-sidebar/60 p-2 rounded overflow-x-auto text-[11px]">
+                  {o.delivered_items.join("\n")}
+                </pre>
+              )}
+              {o.error_message && <p className="text-red-500">Lỗi: {o.error_message}</p>}
+            </div>
+          ))}
+          {orders.length === 0 && <p className="text-sm text-text-muted">Chưa có đơn hàng nào.</p>}
+        </Card>
+      )}
+    </div>
+  );
+}

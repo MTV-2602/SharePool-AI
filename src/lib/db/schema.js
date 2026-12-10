@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -195,6 +195,79 @@ export const TABLES = {
     indexes: [
       "CREATE INDEX IF NOT EXISTS idx_ckul_key_id ON client_key_usage_logs(key_id, created_at DESC)",
       "CREATE INDEX IF NOT EXISTS idx_ckul_client_key_id ON client_key_usage_logs(client_key_id, created_at DESC)",
+    ],
+  },
+  reseller_suppliers: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      name: "TEXT NOT NULL",
+      type: "TEXT NOT NULL",
+      config: "TEXT NOT NULL",
+      active: "INTEGER DEFAULT 1",
+      created_at: "TEXT NOT NULL",
+      updated_at: "TEXT NOT NULL",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_rs_type_active ON reseller_suppliers(type, active)",
+    ],
+  },
+  reseller_products: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      sku_key: "TEXT UNIQUE NOT NULL",
+      name: "TEXT NOT NULL",
+      category: "TEXT",
+      selling_price: "REAL DEFAULT 0",
+      source_priority: "TEXT NOT NULL",
+      datammo_product_id: "TEXT",
+      datammo_variant_id: "TEXT",
+      response_format: "TEXT DEFAULT 'taphoammo'",
+      active: "INTEGER DEFAULT 1",
+      created_at: "TEXT NOT NULL",
+      updated_at: "TEXT NOT NULL",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_rp_sku ON reseller_products(sku_key)",
+      "CREATE INDEX IF NOT EXISTS idx_rp_active ON reseller_products(active)",
+    ],
+  },
+  reseller_stock_items: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      product_id: "TEXT NOT NULL",
+      content: "TEXT NOT NULL",
+      note: "TEXT",
+      status: "TEXT DEFAULT 'available'",
+      order_id: "TEXT",
+      sold_at: "TEXT",
+      created_at: "TEXT NOT NULL",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_rsi_prod_status ON reseller_stock_items(product_id, status, created_at ASC)",
+    ],
+  },
+  reseller_orders: {
+    columns: {
+      id: "TEXT PRIMARY KEY",
+      external_order_id: "TEXT UNIQUE NOT NULL",
+      channel: "TEXT NOT NULL",
+      product_id: "TEXT",
+      sku_key: "TEXT",
+      quantity: "INTEGER NOT NULL",
+      supplier_id: "TEXT",
+      supplier_type: "TEXT",
+      supplier_order_code: "TEXT",
+      cost_amount: "REAL DEFAULT 0",
+      delivered_items: "TEXT",
+      status: "TEXT NOT NULL",
+      error_message: "TEXT",
+      meta: "TEXT",
+      created_at: "TEXT NOT NULL",
+      updated_at: "TEXT NOT NULL",
+    },
+    indexes: [
+      "CREATE INDEX IF NOT EXISTS idx_ro_ext ON reseller_orders(external_order_id)",
+      "CREATE INDEX IF NOT EXISTS idx_ro_created ON reseller_orders(created_at DESC)",
     ],
   },
 };
