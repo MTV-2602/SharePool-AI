@@ -91,8 +91,8 @@ export async function checkProductStock(skuKeyOrProduct) {
   const suppliersMap = new Map(allSuppliers.map((s) => [s.id, s]));
 
   let totalStock = 0;
-  const breakdown = [];
   const seenManual = new Set();
+  const tasks = [];
 
   for (const rule of rules) {
     const target = await resolveRuleTarget(rule, suppliersMap);
@@ -102,27 +102,38 @@ export async function checkProductStock(skuKeyOrProduct) {
       if (seenManual.has(product.id)) continue;
       seenManual.add(product.id);
     }
-    try {
-      const count = await adapter.getStockCount(supplier, rule, product);
-      const clean = Math.max(0, Number(count) || 0);
-      totalStock += clean;
-      breakdown.push({
-        supplierId: supplier.id,
-        supplierName: supplier.name,
-        type: supplier.type,
-        productId: rule.productId || "",
-        stock: clean,
-      });
-    } catch (err) {
-      breakdown.push({
-        supplierId: supplier.id,
-        supplierName: supplier.name,
-        type: supplier.type,
-        productId: rule.productId || "",
-        stock: 0,
-        error: err.message,
-      });
-    }
+    tasks.push({ rule, supplier, adapter });
+  }
+
+  const breakdown = await Promise.all(
+    tasks.map(async ({ rule, supplier, adapter }) => {
+      try {
+        const count = await adapter.getStockCount(supplier, rule, product);
+        const clean = Math.max(0, Number(count) || 0);
+        return {
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          type: supplier.type,
+          productId: rule.productId || "",
+          stock: clean,
+          rule,
+        };
+      } catch (err) {
+        return {
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          type: supplier.type,
+          productId: rule.productId || "",
+          stock: 0,
+          error: err.message,
+          rule,
+        };
+      }
+    })
+  );
+
+  for (const entry of breakdown) {
+    totalStock += entry.stock;
   }
 
   return { ok: true, product, stock: totalStock, breakdown };
@@ -191,6 +202,69 @@ export async function fulfillOrder({
       attemptErrors.push(`${supplier.name}: ${res.error || "failed"}`);
     } catch (err) {
       attemptErrors.push(`${supplier.name}: ${err.message}`);
+    }
+  }
+
+  // Fallback for qty > 1: combine partial stocks across multiple account-type sources when total >= qty
+  if (!chosenResult && qty > 1) {
+    const stockCheck = await checkProductStock(product);
+    const splittable = (stockCheck.breakdown || []).filter((b) => {
+      const pt = String(b.rule?.productType || "").toLowerCase();
+      return b.stock > 0 && pt !== "slot" && pt !== "upgrade_account";
+    });
+    const maxSplittable = splittable.reduce((sum, b) => sum + b.stock, 0);
+    if (maxSplittable >= qty) {
+      let remaining = qty;
+      const combinedItems = [];
+      const orderCodes = [];
+      const usedSuppliers = [];
+      let totalCost = 0;
+      let splitIdx = 0;
+
+      for (const entry of splittable) {
+        if (remaining <= 0) break;
+        const take = Math.min(remaining, entry.stock);
+        if (take <= 0) continue;
+        const target = await resolveRuleTarget(entry.rule, suppliersMap);
+        if (!target) continue;
+        splitIdx += 1;
+        const subOrderId = `${extOrderId}_p${splitIdx}`.slice(0, 120);
+        try {
+          const res = await target.adapter.purchase(target.supplier, entry.rule, {
+            product,
+            quantity: take,
+            orderId: subOrderId,
+            extra,
+          });
+          if (res.ok && res.status === "completed") {
+            const got = Array.isArray(res.items) ? res.items : [];
+            combinedItems.push(...got);
+            if (res.supplierOrderCode) orderCodes.push(res.supplierOrderCode);
+            usedSuppliers.push(`${target.supplier.name}(x${take})`);
+            totalCost += Number(res.cost || 0);
+            remaining -= take;
+          } else {
+            attemptErrors.push(`${target.supplier.name}(gộp): ${res.error || res.status || "failed"}`);
+          }
+        } catch (err) {
+          attemptErrors.push(`${target.supplier.name}(gộp): ${err.message}`);
+        }
+      }
+
+      if (remaining === 0 && combinedItems.length > 0) {
+        chosenResult = {
+          ok: true,
+          status: "completed",
+          items: combinedItems,
+          supplierOrderCode: orderCodes.join(", "),
+          cost: totalCost,
+        };
+        chosenSupplier = {
+          id: "multi",
+          name: usedSuppliers.join(" + "),
+          type: "multi",
+        };
+      }
     }
   }
 

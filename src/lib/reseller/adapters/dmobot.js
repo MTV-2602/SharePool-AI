@@ -1,6 +1,14 @@
 import crypto from "node:crypto";
 
 const DEFAULT_BASE_URL = "https://apiv2.dmobot.store";
+const CATALOG_CACHE_TTL_MS = 10_000;
+const listCache = new Map();
+const stockItemCache = new Map();
+const rateLimitUntil = new Map();
+
+function supplierCacheKey(supplier) {
+  return String(supplier?.id || supplier?.config?.apiId || "dmobot");
+}
 
 function normalizeBaseUrl(supplier) {
   return String(supplier?.config?.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
@@ -46,6 +54,7 @@ async function fetchJson(url, options = {}) {
     ...options,
     signal: AbortSignal.timeout(Number(options.timeoutMs) || 20000),
   });
+  const retryAfterSec = Number(res.headers.get("retry-after") || 0);
   const text = await res.text();
   let json = null;
   try {
@@ -53,7 +62,7 @@ async function fetchJson(url, options = {}) {
   } catch {
     json = { raw: text };
   }
-  return { ok: res.ok, status: res.status, data: json };
+  return { ok: res.ok, status: res.status, data: json, retryAfterSec };
 }
 
 function extractItems(data) {
@@ -96,11 +105,26 @@ export const dmobotAdapter = {
     };
   },
 
-  async listProducts(supplier) {
+  async listProducts(supplier, { forceRefresh = false } = {}) {
+    const cKey = supplierCacheKey(supplier);
+    const cached = listCache.get(cKey);
+    if (!forceRefresh && cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const blockedUntil = rateLimitUntil.get(cKey) || 0;
+    if (blockedUntil > Date.now()) {
+      if (cached) return cached.value;
+      const waitSec = Math.ceil((blockedUntil - Date.now()) / 1000);
+      return { ok: false, error: `Dmobot đang giới hạn tốc độ (chờ ${waitSec}s)`, products: [] };
+    }
+
     const base = normalizeBaseUrl(supplier);
-    const { ok, status, data } = await fetchJson(`${base}/api/tele-products`, {
+    const { ok, status, data, retryAfterSec } = await fetchJson(`${base}/api/tele-products`, {
       headers: buildReadHeaders(supplier),
     });
+    if (status === 429) {
+      rateLimitUntil.set(cKey, Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
+    }
     if (!ok || data?.ok === false) {
       return { ok: false, error: data?.detail || data?.error || data?.message || `HTTP ${status}`, products: [] };
     }
@@ -112,26 +136,41 @@ export const dmobotAdapter = {
       currency: p.currency || "VND",
       stock: Number(p.stock ?? p.available ?? p.quantity ?? 0),
     }));
-    return { ok: true, products, raw: data };
+    const value = { ok: true, products, raw: data };
+    listCache.set(cKey, { at: Date.now(), value });
+    return value;
   },
 
   async getStockCount(supplier, rule) {
     if (!rule?.productId) return 0;
+    const cKey = `${supplierCacheKey(supplier)}:${rule.productId}`;
+    const cached = stockItemCache.get(cKey);
+    if (cached !== undefined && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+      return cached.count;
+    }
     const base = normalizeBaseUrl(supplier);
-    const { ok, data } = await fetchJson(
+    const { ok, status, data, retryAfterSec } = await fetchJson(
       `${base}/api/tele-products/${encodeURIComponent(rule.productId)}`,
       { headers: buildReadHeaders(supplier) }
     );
+    if (status === 429) {
+      rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
+      if (cached !== undefined) return cached.count;
+    }
     if (ok && data) {
       const target = data?.product || data?.data || data;
       const stockVal = target?.stock ?? target?.available ?? target?.quantity;
       if (stockVal !== undefined && stockVal !== null) {
-        return Math.max(0, Number(stockVal) || 0);
+        const clean = Math.max(0, Number(stockVal) || 0);
+        stockItemCache.set(cKey, { at: Date.now(), count: clean });
+        return clean;
       }
     }
     const list = await this.listProducts(supplier);
     const found = list.products?.find((p) => p.id === rule.productId);
-    return Math.max(0, Number(found?.stock) || 0);
+    const clean = Math.max(0, Number(found?.stock) || 0);
+    stockItemCache.set(cKey, { at: Date.now(), count: clean });
+    return clean;
   },
 
   async purchase(supplier, rule, { quantity, orderId }) {
@@ -155,11 +194,16 @@ export const dmobotAdapter = {
       "Idempotency-Key": String(orderId).slice(0, 120),
     });
 
-    const { ok, status, data } = await fetchJson(`${base}/api/tele-product/buy`, {
+    const { ok, status, data, retryAfterSec } = await fetchJson(`${base}/api/tele-product/buy`, {
       method: "POST",
       headers,
       body: rawBody,
     });
+    if (status === 429) {
+      rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
+    }
+    listCache.delete(supplierCacheKey(supplier));
+    stockItemCache.delete(`${supplierCacheKey(supplier)}:${productId}`);
 
     if (status === 202) {
       return {

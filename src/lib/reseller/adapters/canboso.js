@@ -1,4 +1,11 @@
 const DEFAULT_BASE_URL = "https://canboso.com";
+const CATALOG_CACHE_TTL_MS = 10_000;
+const catalogCache = new Map();
+const rateLimitUntil = new Map();
+
+function supplierCacheKey(supplier) {
+  return String(supplier?.id || getBuyerKey(supplier).slice(-12));
+}
 
 function normalizeBaseUrl(supplier) {
   return String(supplier?.config?.baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, "");
@@ -35,6 +42,7 @@ async function fetchJson(url, options = {}) {
     ...options,
     signal: AbortSignal.timeout(Number(options.timeoutMs) || 20000),
   });
+  const retryAfterSec = Number(res.headers.get("retry-after") || 0);
   const text = await res.text();
   let json = null;
   try {
@@ -42,7 +50,7 @@ async function fetchJson(url, options = {}) {
   } catch {
     json = { raw: text };
   }
-  return { ok: res.ok, status: res.status, data: json };
+  return { ok: res.ok, status: res.status, data: json, retryAfterSec };
 }
 
 export const canbosoAdapter = {
@@ -66,12 +74,28 @@ export const canbosoAdapter = {
     };
   },
 
-  async listProducts(supplier) {
+  async listProducts(supplier, { forceRefresh = false } = {}) {
+    const cKey = supplierCacheKey(supplier);
+    const blockedUntil = rateLimitUntil.get(cKey) || 0;
+    const cached = catalogCache.get(cKey);
+    if (!forceRefresh && cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    if (blockedUntil > Date.now()) {
+      if (cached) return cached.value;
+      const waitSec = Math.ceil((blockedUntil - Date.now()) / 1000);
+      return { ok: false, error: `Canboso đang giới hạn tốc độ (chờ ${waitSec}s)`, products: [] };
+    }
+
     const key = getBuyerKey(supplier);
     const base = normalizeBaseUrl(supplier);
-    const { ok, status, data } = await fetchJson(
+    const { ok, status, data, retryAfterSec } = await fetchJson(
       `${base}/api/v2/telegram-buyer/products?key=${encodeURIComponent(key)}`
     );
+    if (status === 429) {
+      const waitSec = Math.max(retryAfterSec || data?.rateLimit?.retryAfter || 12, 5);
+      rateLimitUntil.set(cKey, Date.now() + waitSec * 1000);
+    }
     if (!ok || data?.success === false) {
       return { ok: false, error: data?.message || data?.code || `HTTP ${status}`, products: [] };
     }
@@ -84,7 +108,9 @@ export const canbosoAdapter = {
       stock: p.availability?.available ?? null,
       purchaseRequirements: p.purchaseRequirements || {},
     }));
-    return { ok: true, products };
+    const value = { ok: true, products };
+    catalogCache.set(cKey, { at: Date.now(), value });
+    return value;
   },
 
   async getStockCount(supplier, rule) {
@@ -115,7 +141,7 @@ export const canbosoAdapter = {
       ...(extra || {}),
     };
 
-    const { ok, status, data } = await fetchJson(`${base}/api/v2/telegram-buyer/purchase`, {
+    const { ok, status, data, retryAfterSec } = await fetchJson(`${base}/api/v2/telegram-buyer/purchase`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -124,6 +150,12 @@ export const canbosoAdapter = {
       },
       body: JSON.stringify(body),
     });
+
+    if (status === 429) {
+      const waitSec = Math.max(retryAfterSec || data?.rateLimit?.retryAfter || 12, 5);
+      rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + waitSec * 1000);
+    }
+    catalogCache.delete(supplierCacheKey(supplier));
 
     if (!ok || data?.success === false) {
       return {
