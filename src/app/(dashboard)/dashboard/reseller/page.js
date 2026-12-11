@@ -8,9 +8,12 @@ const ADAPTER_LABELS = {
   manual: "Kho thủ công (SQLite)",
   canboso: "Canboso Buyer API",
   dmobot: "Dmobot Partner API",
+  tuansieure: "TuanSieuRe Partner API (v1)",
   datammo: "DataMMO API (v1)",
   http_generic: "HTTP/JSON Tùy chỉnh",
 };
+
+const CATALOG_ADAPTER_TYPES = new Set(["canboso", "dmobot", "tuansieure"]);
 
 const EMPTY_PROD_FORM = {
   id: "",
@@ -221,7 +224,7 @@ export default function ResellerPage() {
     try {
       const tasks = [];
       if (!supTestResult[supId]) tasks.push(handleTestSupplier(supId));
-      if (!supCatalog[supId] && (sup.type === "canboso" || sup.type === "dmobot")) {
+      if (!supCatalog[supId] && CATALOG_ADAPTER_TYPES.has(sup.type)) {
         tasks.push(handleLoadSupplierProducts(supId));
       }
       await Promise.all(tasks);
@@ -242,7 +245,7 @@ export default function ResellerPage() {
     }
     const sup = suppliers.find((s) => s.id === pickerSupId);
     if (!sup) return;
-    const isCatalogSup = sup.type === "canboso" || sup.type === "dmobot";
+    const isCatalogSup = CATALOG_ADAPTER_TYPES.has(sup.type);
     const chosenId = isCatalogSup ? pickerProdId : pickerManualId.trim();
     if (!chosenId) {
       setStatusMsg("Vui lòng chọn hoặc nhập mã sản phẩm bên nguồn trước khi thêm.");
@@ -790,7 +793,7 @@ export default function ResellerPage() {
                         if (!chosenSup) return null;
                         const testBal = supTestResult[chosenSup.id];
                         const cat = supCatalog[chosenSup.id];
-                        const isCatalogType = chosenSup.type === "canboso" || chosenSup.type === "dmobot";
+                        const isCatalogType = CATALOG_ADAPTER_TYPES.has(chosenSup.type);
                         const kw = pickerSearch.trim().toLowerCase();
                         const filteredCat = (cat?.products || []).filter((c) =>
                           !kw || String(c.name || "").toLowerCase().includes(kw) || String(c.id || "").toLowerCase().includes(kw)
@@ -1104,7 +1107,7 @@ export default function ResellerPage() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" onClick={handleLoadAllSourceProducts}>
-                Xem tất cả SP từ Canboso / Dmobot
+                Xem tất cả SP từ các Shop API
               </Button>
               <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>
                 Kiểm tra tất cả số dư
@@ -1216,6 +1219,7 @@ export default function ResellerPage() {
                 {[
                   { type: "canboso", label: "+ Canboso", name: "Canboso" },
                   { type: "dmobot", label: "+ Dmobot", name: "Dmobot" },
+                  { type: "tuansieure", label: "+ TuanSieuRe", name: "TuanSieuRe" },
                   { type: "datammo", label: "+ DataMMO", name: "DataMMO" },
                 ].map((preset) => (
                   <Button
@@ -1234,7 +1238,7 @@ export default function ResellerPage() {
                   label="Tên gợi nhớ"
                   value={supForm.name}
                   onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
-                  placeholder="VD: Canboso Chính / Dmobot"
+                  placeholder="VD: Canboso Chính / Dmobot / TuanSieuRe"
                 />
                 <div>
                   <label className="block text-xs font-medium mb-1">Loại Adapter</label>
@@ -1245,6 +1249,7 @@ export default function ResellerPage() {
                   >
                     <option value="canboso">Canboso Buyer API (canboso.com)</option>
                     <option value="dmobot">Dmobot Partner API (apiv2.dmobot.store)</option>
+                    <option value="tuansieure">TuanSieuRe Partner API (tuansieure.online)</option>
                     <option value="datammo">DataMMO API (datammo.com/api/v1)</option>
                     <option value="http_generic">HTTP / JSON Tùy chỉnh (Mở rộng web mới)</option>
                   </select>
@@ -1257,8 +1262,9 @@ export default function ResellerPage() {
                   placeholder={
                     supForm.type === "canboso" ? "https://canboso.com"
                       : supForm.type === "dmobot" ? "https://apiv2.dmobot.store"
-                        : supForm.type === "datammo" ? "https://datammo.com/api/v1"
-                          : "https://..."
+                        : supForm.type === "tuansieure" ? "https://tuansieure.online"
+                          : supForm.type === "datammo" ? "https://datammo.com/api/v1"
+                            : "https://..."
                   }
                 />
 
@@ -1273,6 +1279,21 @@ export default function ResellerPage() {
                     />
                     <p className="text-[11px] text-text-muted">
                       Tài liệu: <code>canboso.com/api/swagger/</code> · Lấy key từ bot Telegram của shop.
+                    </p>
+                  </>
+                )}
+
+                {supForm.type === "tuansieure" && (
+                  <>
+                    <Input
+                      label="TuanSieuRe API ID (Partner API Key)"
+                      type="password"
+                      value={supForm.apiKey}
+                      onChange={(e) => setSupForm({ ...supForm, apiKey: e.target.value })}
+                      required
+                    />
+                    <p className="text-[11px] text-text-muted">
+                      Mở bot Telegram của shop gửi <code>/api</code> để lấy API ID. Dùng Partner API v1 (<code>/api/partner/v1/*</code>, không cần HMAC). Tài liệu: <code>tuansieure.online/api/tele-guide</code>
                     </p>
                   </>
                 )}
@@ -1355,7 +1376,7 @@ export default function ResellerPage() {
                         <Button size="sm" variant="secondary" onClick={() => handleLoadSupplierProducts(s.id)}>
                           Xem SP nguồn
                         </Button>
-                        {(s.type === "canboso" || s.type === "dmobot") && (
+                        {(s.type === "canboso" || s.type === "dmobot" || s.type === "tuansieure") && (
                           <Button size="sm" variant="ghost" onClick={() => handleLoadSupplierOrders(s.id)}>
                             Đơn nguồn
                           </Button>
