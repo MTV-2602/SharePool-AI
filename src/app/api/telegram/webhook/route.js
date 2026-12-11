@@ -330,7 +330,12 @@ export async function POST(request) {
             const check = stockResults[idx] || {};
             const totalStock = check.ok ? check.stock : p.manual_stock;
             const detail = (check.breakdown || [])
-              .map((b) => `${escapeHtml(b.supplierName)}: <b>${b.stock}</b>${b.error ? ` (lỗi)` : ''}`)
+              .map((b) => {
+                const capNote = b.cappedByBalance
+                  ? ` (shop: ${b.rawStock}, ví đủ: ${b.maxAffordable ?? 0})`
+                  : '';
+                return `${escapeHtml(b.supplierName)}: <b>${b.stock}</b>${capNote}${b.error ? ` (lỗi)` : ''}`;
+              })
               .join(' | ');
             lines.push(`${idx + 1}. ${st} <b>${escapeHtml(p.name)}</b>`);
             lines.push(`   Mã: <code>${escapeHtml(p.sku_key)}</code> · Tổng tồn: <b>${totalStock}</b>`);
@@ -375,9 +380,12 @@ export async function POST(request) {
       const baseOrigin = String(originUrl).replace(/\/+$/, '');
       const stockUrl = `${baseOrigin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
       const buyUrl = `${baseOrigin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
-      const breakdownLines = (check.breakdown || []).map((b, idx) =>
-        `  ${idx + 1}. <b>${escapeHtml(b.supplierName)}</b> (${escapeHtml(b.type)}): <code>${b.stock}</code>${b.error ? ` — ❌ ${escapeHtml(b.error)}` : ''}`
-      );
+      const breakdownLines = (check.breakdown || []).map((b, idx) => {
+        const capInfo = b.cappedByBalance
+          ? ` (shop còn ${b.rawStock} · ví ${Number(b.balance ?? 0).toLocaleString('vi-VN')}/${Number(b.unitPrice ?? 0).toLocaleString('vi-VN')} ${escapeHtml(b.currency || '')})`
+          : '';
+        return `  ${idx + 1}. <b>${escapeHtml(b.supplierName)}</b> (${escapeHtml(b.type)}): <code>${b.stock}</code>${capInfo}${b.error ? ` — ❌ ${escapeHtml(b.error)}` : ''}`;
+      });
       await sendTelegramMessage(
         chatId,
         [

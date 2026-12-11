@@ -2,7 +2,9 @@ import crypto from "node:crypto";
 
 const DEFAULT_BASE_URL = "https://apiv2.dmobot.store";
 const CATALOG_CACHE_TTL_MS = 10_000;
+const BALANCE_CACHE_TTL_MS = 15_000;
 const listCache = new Map();
+const balanceCache = new Map();
 const stockItemCache = new Map();
 const rateLimitUntil = new Map();
 
@@ -82,11 +84,25 @@ export const dmobotAdapter = {
   type: "dmobot",
   label: "Dmobot Partner API (v1)",
 
-  async getBalance(supplier) {
+  async getBalance(supplier, { forceRefresh = false } = {}) {
+    const cKey = supplierCacheKey(supplier);
+    const cached = balanceCache.get(cKey);
+    if (!forceRefresh && cached && Date.now() - cached.at < BALANCE_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const blockedUntil = rateLimitUntil.get(cKey) || 0;
+    if (blockedUntil > Date.now()) {
+      if (cached) return cached.value;
+      const waitSec = Math.ceil((blockedUntil - Date.now()) / 1000);
+      return { ok: false, error: `Dmobot đang giới hạn tốc độ (chờ ${waitSec}s)` };
+    }
     const base = normalizeBaseUrl(supplier);
-    const { ok, status, data } = await fetchJson(`${base}/api/tele-balance`, {
+    const { ok, status, data, retryAfterSec } = await fetchJson(`${base}/api/tele-balance`, {
       headers: buildReadHeaders(supplier),
     });
+    if (status === 429) {
+      rateLimitUntil.set(cKey, Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
+    }
     if (!ok || data?.ok === false) {
       return { ok: false, error: data?.detail || data?.error || data?.message || `HTTP ${status}`, raw: data };
     }
@@ -97,12 +113,14 @@ export const dmobotAdapter = {
       data?.data?.wallet_balance ??
       data?.wallet?.balance ??
       0;
-    return {
+    const value = {
       ok: true,
-      balance: bal,
+      balance: Number(bal),
       currency: data?.currency || data?.data?.currency || "VND",
       raw: data,
     };
+    balanceCache.set(cKey, { at: Date.now(), value });
+    return value;
   },
 
   async listProducts(supplier, { forceRefresh = false } = {}) {
@@ -141,12 +159,12 @@ export const dmobotAdapter = {
     return value;
   },
 
-  async getStockCount(supplier, rule) {
-    if (!rule?.productId) return 0;
+  async getProductOffer(supplier, rule) {
+    if (!rule?.productId) return { ok: false, stock: 0, price: 0, currency: "VND" };
     const cKey = `${supplierCacheKey(supplier)}:${rule.productId}`;
     const cached = stockItemCache.get(cKey);
-    if (cached !== undefined && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
-      return cached.count;
+    if (cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+      return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
     }
     const base = normalizeBaseUrl(supplier);
     const { ok, status, data, retryAfterSec } = await fetchJson(
@@ -155,22 +173,39 @@ export const dmobotAdapter = {
     );
     if (status === 429) {
       rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
-      if (cached !== undefined) return cached.count;
+      if (cached) return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
     }
     if (ok && data) {
       const target = data?.product || data?.data || data;
       const stockVal = target?.stock ?? target?.available ?? target?.quantity;
       if (stockVal !== undefined && stockVal !== null) {
-        const clean = Math.max(0, Number(stockVal) || 0);
-        stockItemCache.set(cKey, { at: Date.now(), count: clean });
-        return clean;
+        const entry = {
+          at: Date.now(),
+          stock: Math.max(0, Number(stockVal) || 0),
+          price: Number(target?.price ?? target?.unit_price ?? 0),
+          currency: target?.currency || "VND",
+        };
+        stockItemCache.set(cKey, entry);
+        return { ok: true, stock: entry.stock, price: entry.price, currency: entry.currency };
       }
     }
     const list = await this.listProducts(supplier);
+    if (!list.ok) return { ok: false, stock: 0, price: 0, currency: "VND", error: list.error };
     const found = list.products?.find((p) => p.id === rule.productId);
-    const clean = Math.max(0, Number(found?.stock) || 0);
-    stockItemCache.set(cKey, { at: Date.now(), count: clean });
-    return clean;
+    if (!found) return { ok: false, stock: 0, price: 0, currency: "VND", error: "Không thấy SP trên Dmobot" };
+    const entry = {
+      at: Date.now(),
+      stock: Math.max(0, Number(found.stock) || 0),
+      price: Number(found.price || 0),
+      currency: found.currency || "VND",
+    };
+    stockItemCache.set(cKey, entry);
+    return { ok: true, stock: entry.stock, price: entry.price, currency: entry.currency };
+  },
+
+  async getStockCount(supplier, rule) {
+    const offer = await this.getProductOffer(supplier, rule);
+    return offer.stock;
   },
 
   async purchase(supplier, rule, { quantity, orderId }) {
@@ -199,11 +234,13 @@ export const dmobotAdapter = {
       headers,
       body: rawBody,
     });
+    const cKey = supplierCacheKey(supplier);
     if (status === 429) {
-      rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
+      rateLimitUntil.set(cKey, Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
     }
-    listCache.delete(supplierCacheKey(supplier));
-    stockItemCache.delete(`${supplierCacheKey(supplier)}:${productId}`);
+    listCache.delete(cKey);
+    balanceCache.delete(cKey);
+    stockItemCache.delete(`${cKey}:${productId}`);
 
     if (status === 202) {
       return {

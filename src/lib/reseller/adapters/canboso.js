@@ -1,6 +1,8 @@
 const DEFAULT_BASE_URL = "https://canboso.com";
 const CATALOG_CACHE_TTL_MS = 10_000;
+const BALANCE_CACHE_TTL_MS = 15_000;
 const catalogCache = new Map();
+const balanceCache = new Map();
 const rateLimitUntil = new Map();
 
 function supplierCacheKey(supplier) {
@@ -57,21 +59,38 @@ export const canbosoAdapter = {
   type: "canboso",
   label: "Canboso Buyer API (v2)",
 
-  async getBalance(supplier) {
+  async getBalance(supplier, { forceRefresh = false } = {}) {
+    const cKey = supplierCacheKey(supplier);
+    const cached = balanceCache.get(cKey);
+    if (!forceRefresh && cached && Date.now() - cached.at < BALANCE_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const blockedUntil = rateLimitUntil.get(cKey) || 0;
+    if (blockedUntil > Date.now()) {
+      if (cached) return cached.value;
+      const waitSec = Math.ceil((blockedUntil - Date.now()) / 1000);
+      return { ok: false, error: `Canboso đang giới hạn tốc độ (chờ ${waitSec}s)` };
+    }
     const key = getBuyerKey(supplier);
     const base = normalizeBaseUrl(supplier);
-    const { ok, status, data } = await fetchJson(
+    const { ok, status, data, retryAfterSec } = await fetchJson(
       `${base}/api/v2/telegram-buyer/balance?key=${encodeURIComponent(key)}`
     );
+    if (status === 429) {
+      const waitSec = Math.max(retryAfterSec || data?.rateLimit?.retryAfter || 12, 5);
+      rateLimitUntil.set(cKey, Date.now() + waitSec * 1000);
+    }
     if (!ok || data?.success === false) {
       return { ok: false, error: data?.message || data?.code || `HTTP ${status}` };
     }
-    return {
+    const value = {
       ok: true,
-      balance: data?.balance ?? 0,
+      balance: Number(data?.balance ?? 0),
       currency: data?.currency || "VND",
       lang: data?.lang || "vi",
     };
+    balanceCache.set(cKey, { at: Date.now(), value });
+    return value;
   },
 
   async listProducts(supplier, { forceRefresh = false } = {}) {
@@ -113,16 +132,26 @@ export const canbosoAdapter = {
     return value;
   },
 
-  async getStockCount(supplier, rule) {
-    if (!rule?.productId) return 0;
+  async getProductOffer(supplier, rule) {
+    if (!rule?.productId) return { ok: false, stock: 0, price: 0, currency: "VND" };
     const list = await this.listProducts(supplier);
-    if (!list.ok) return 0;
+    if (!list.ok) return { ok: false, stock: 0, price: 0, currency: "VND", error: list.error };
     const match = list.products.find((p) => p.id === rule.productId);
-    if (!match) return 0;
-    if (match.stock === null || match.stock === undefined) {
-      return Number(rule.virtualStock ?? 50);
-    }
-    return Math.max(0, Number(match.stock) || 0);
+    if (!match) return { ok: false, stock: 0, price: 0, currency: "VND", error: "Không thấy SP trên Canboso" };
+    const stock = match.stock === null || match.stock === undefined
+      ? Number(rule.virtualStock ?? 50)
+      : Math.max(0, Number(match.stock) || 0);
+    return {
+      ok: true,
+      stock,
+      price: Number(match.price || 0),
+      currency: match.currency || "VND",
+    };
+  },
+
+  async getStockCount(supplier, rule) {
+    const offer = await this.getProductOffer(supplier, rule);
+    return offer.stock;
   },
 
   async purchase(supplier, rule, { quantity, orderId, extra = {} }) {
@@ -151,11 +180,25 @@ export const canbosoAdapter = {
       body: JSON.stringify(body),
     });
 
+    const cKey = supplierCacheKey(supplier);
     if (status === 429) {
       const waitSec = Math.max(retryAfterSec || data?.rateLimit?.retryAfter || 12, 5);
-      rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + waitSec * 1000);
+      rateLimitUntil.set(cKey, Date.now() + waitSec * 1000);
     }
-    catalogCache.delete(supplierCacheKey(supplier));
+    catalogCache.delete(cKey);
+    if (data?.payment?.balance !== undefined) {
+      balanceCache.set(cKey, {
+        at: Date.now(),
+        value: {
+          ok: true,
+          balance: Number(data.payment.balance),
+          currency: data.payment.currency || "VND",
+          lang: data.lang || "vi",
+        },
+      });
+    } else {
+      balanceCache.delete(cKey);
+    }
 
     if (!ok || data?.success === false) {
       return {

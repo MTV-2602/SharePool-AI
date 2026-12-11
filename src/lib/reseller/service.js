@@ -12,6 +12,26 @@ import {
 import { getSupplierAdapter } from "@/lib/reseller/adapters";
 import { sendTelegramAlert } from "@/lib/telegramAlert";
 
+const LOW_BALANCE_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
+const lowBalanceAlertAt = new Map();
+
+function maybeAlertLowBalance({ supplier, rule, rawStock, unitPrice, currency, balance, effectiveStock }) {
+  if (rawStock <= 0 || effectiveStock > 0) return;
+  const key = `${supplier.id}:${rule.productId || ""}`;
+  const last = lowBalanceAlertAt.get(key) || 0;
+  if (Date.now() - last < LOW_BALANCE_ALERT_COOLDOWN_MS) return;
+  lowBalanceAlertAt.set(key, Date.now());
+  const msg = [
+    `⚠️ <b>[CẢNH BÁO VÍ NGUỒN KHÔNG ĐỦ TIỀN]</b>`,
+    `• Nguồn: <b>${escapeHtml(supplier.name)}</b> (<code>${escapeHtml(supplier.type)}</code>)`,
+    `• SP nguồn: <code>${escapeHtml(rule.productName || rule.productId || "-")}</code>`,
+    `• Shop còn tồn: <b>${rawStock}</b> (Giá: <code>${Number(unitPrice || 0).toLocaleString("vi-VN")} ${escapeHtml(currency || "")}</code>)`,
+    `• Số dư ví hiện tại: <code>${Number(balance || 0).toLocaleString("vi-VN")} ${escapeHtml(currency || "")}</code>`,
+    `→ <i>Hệ thống đã tự ẩn tồn nguồn này về <b>0</b> trên DataMMO để tránh lỗi đơn insufficient_balance.</i>`,
+  ].join("\n");
+  sendTelegramAlert(msg).catch(() => {});
+}
+
 function escapeHtml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -105,17 +125,85 @@ export async function checkProductStock(skuKeyOrProduct) {
     tasks.push({ rule, supplier, adapter });
   }
 
+  const uniqueExternalSuppliers = new Map();
+  for (const { supplier, adapter } of tasks) {
+    if (supplier.type !== "manual" && adapter?.getBalance && !uniqueExternalSuppliers.has(supplier.id)) {
+      uniqueExternalSuppliers.set(supplier.id, { supplier, adapter });
+    }
+  }
+  const balanceEntries = await Promise.all(
+    Array.from(uniqueExternalSuppliers.entries()).map(async ([id, { supplier, adapter }]) => {
+      try {
+        const bal = await adapter.getBalance(supplier);
+        return [id, bal];
+      } catch (err) {
+        return [id, { ok: false, error: err.message }];
+      }
+    })
+  );
+  const balanceBySupplierId = new Map(balanceEntries);
+
   const breakdown = await Promise.all(
     tasks.map(async ({ rule, supplier, adapter }) => {
       try {
-        const count = await adapter.getStockCount(supplier, rule, product);
-        const clean = Math.max(0, Number(count) || 0);
+        const offer = adapter.getProductOffer
+          ? await adapter.getProductOffer(supplier, rule, product)
+          : { ok: true, stock: await adapter.getStockCount(supplier, rule, product), price: 0, currency: "" };
+        const rawStock = Math.max(0, Number(offer?.stock) || 0);
+        const unitPrice = Number(offer?.price || 0);
+        const priceCurrency = String(offer?.currency || "").toUpperCase();
+        const balRes = balanceBySupplierId.get(supplier.id);
+
+        let effectiveStock = rawStock;
+        let maxAffordable = null;
+        let cappedByBalance = false;
+        let balance = null;
+        let currency = priceCurrency || "";
+        let warning = offer?.error || null;
+
+        const isPaidExternal = supplier.type !== "manual" && supplier.type !== "http_generic";
+        if (isPaidExternal) {
+          if (balRes && balRes.ok === false) {
+            effectiveStock = 0;
+            maxAffordable = 0;
+            cappedByBalance = rawStock > 0;
+            warning = `Không kiểm tra được ví: ${balRes.error}`;
+          } else if (balRes?.ok && balRes.balance !== null && balRes.balance !== undefined) {
+            balance = Number(balRes.balance);
+            const balCurrency = String(balRes.currency || "VND").toUpperCase();
+            currency = balCurrency;
+            if (unitPrice > 0 && (!priceCurrency || priceCurrency === balCurrency)) {
+              maxAffordable = Math.max(0, Math.floor(Math.max(0, balance) / unitPrice));
+              effectiveStock = Math.min(rawStock, maxAffordable);
+              cappedByBalance = effectiveStock < rawStock;
+              if (cappedByBalance && effectiveStock === 0) {
+                maybeAlertLowBalance({
+                  supplier,
+                  rule,
+                  rawStock,
+                  unitPrice,
+                  currency: balCurrency,
+                  balance,
+                  effectiveStock,
+                });
+              }
+            }
+          }
+        }
+
         return {
           supplierId: supplier.id,
           supplierName: supplier.name,
           type: supplier.type,
           productId: rule.productId || "",
-          stock: clean,
+          stock: effectiveStock,
+          rawStock,
+          unitPrice,
+          balance,
+          maxAffordable,
+          cappedByBalance,
+          currency,
+          ...(warning ? { error: warning } : {}),
           rule,
         };
       } catch (err) {
@@ -125,6 +213,7 @@ export async function checkProductStock(skuKeyOrProduct) {
           type: supplier.type,
           productId: rule.productId || "",
           stock: 0,
+          rawStock: 0,
           error: err.message,
           rule,
         };

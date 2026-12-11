@@ -964,9 +964,24 @@ export default function ResellerPage() {
                     )}
 
                     {check && (
-                      <div className="text-xs p-2 rounded bg-sidebar/60 border border-border">
-                        Tổng tồn: <b>{check.stock}</b> —{" "}
-                        {(check.breakdown || []).map((b) => `${b.supplierName}: ${b.stock}${b.error ? ` (${b.error})` : ""}`).join(" | ")}
+                      <div className="text-xs p-2 rounded bg-sidebar/60 border border-border space-y-1">
+                        <div>
+                          Tổng tồn khả dụng gửi DataMMO: <b>{check.stock}</b>
+                        </div>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
+                          {(check.breakdown || []).map((b, bIdx) => (
+                            <span key={`${p.id}_chk_${bIdx}`}>
+                              <b>{b.supplierName}</b>: <b className="text-text-primary">{b.stock}</b>
+                              {b.cappedByBalance && (
+                                <span className="text-amber-500">
+                                  {" "}
+                                  (shop còn {b.rawStock}, ví {Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
+                                </span>
+                              )}
+                              {b.error ? <span className="text-red-500"> ({b.error})</span> : ""}
+                            </span>
+                          ))}
+                        </div>
                       </div>
                     )}
 
