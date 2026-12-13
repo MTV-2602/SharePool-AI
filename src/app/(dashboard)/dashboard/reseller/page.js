@@ -48,6 +48,9 @@ export default function ResellerPage() {
   const [products, setProducts] = useState([]);
   const [orders, setOrders] = useState([]);
   const [stockItems, setStockItems] = useState([]);
+  const [stockSummary, setStockSummary] = useState({ available: 0, sold: 0, total: 0 });
+  const [stockStatusFilter, setStockStatusFilter] = useState("available");
+  const [trimStockQty, setTrimStockQty] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [stockText, setStockText] = useState("");
   const [stockCheckResult, setStockCheckResult] = useState({});
@@ -138,12 +141,22 @@ export default function ResellerPage() {
     }
   }, [selectedProductId]);
 
-  const loadStock = useCallback(async (productId) => {
-    if (!productId) { setStockItems([]); return; }
-    const res = await fetch(`/api/reseller/stock?product_id=${encodeURIComponent(productId)}&status=all&limit=200`, { cache: "no-store" });
+  const loadStock = useCallback(async (productId, status = stockStatusFilter) => {
+    if (!productId) {
+      setStockItems([]);
+      setStockSummary({ available: 0, sold: 0, total: 0 });
+      return;
+    }
+    const res = await fetch(
+      `/api/reseller/stock?product_id=${encodeURIComponent(productId)}&status=${encodeURIComponent(status)}&limit=200`,
+      { cache: "no-store" }
+    );
     const data = await res.json();
-    if (res.ok) setStockItems(data.items || []);
-  }, []);
+    if (res.ok) {
+      setStockItems(data.items || []);
+      if (data.summary) setStockSummary(data.summary);
+    }
+  }, [stockStatusFilter]);
 
   const loadDatammo = useCallback(async () => {
     setDatammoState((s) => ({ ...s, loading: true }));
@@ -1049,11 +1062,142 @@ export default function ResellerPage() {
             </form>
           </Card>
 
-          <Card className="p-4 lg:col-span-2">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="font-semibold">Danh sách dòng hàng ({stockItems.length})</h2>
-              <Button size="sm" variant="ghost" onClick={() => loadStock(selectedProductId)}>Tải lại</Button>
+          <Card className="p-4 lg:col-span-2 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-semibold">
+                  Danh sách dòng hàng ({stockItems.length} hiển thị)
+                </h2>
+                <p className="text-xs text-text-muted">
+                  Chưa bán (available): <b className="text-green-500">{stockSummary.available.toLocaleString("vi-VN")}</b> ·{" "}
+                  Đã bán (sold): <b>{stockSummary.sold.toLocaleString("vi-VN")}</b> ·{" "}
+                  Tổng: <b>{stockSummary.total.toLocaleString("vi-VN")}</b>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "available", label: `Chưa bán (${stockSummary.available})` },
+                  { id: "sold", label: `Đã bán (${stockSummary.sold})` },
+                  { id: "all", label: "Tất cả" },
+                ].map((f) => (
+                  <Button
+                    key={f.id}
+                    size="sm"
+                    variant={stockStatusFilter === f.id ? "primary" : "ghost"}
+                    onClick={() => {
+                      setStockStatusFilter(f.id);
+                      loadStock(selectedProductId, f.id);
+                    }}
+                  >
+                    {f.label}
+                  </Button>
+                ))}
+                <Button size="sm" variant="ghost" onClick={() => loadStock(selectedProductId, stockStatusFilter)}>
+                  Tải lại
+                </Button>
+              </div>
             </div>
+
+            {selectedProductId && stockSummary.total > 0 && (
+              <div className="p-2.5 rounded-lg border border-border bg-sidebar/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={stockSummary.available === 0}
+                    onClick={() =>
+                      openConfirmDelete({
+                        title: "Xóa toàn bộ hàng CHƯA BÁN",
+                        message: `Bạn có chắc muốn xóa sạch ${stockSummary.available.toLocaleString("vi-VN")} dòng chưa bán (available) của sản phẩm này? Lịch sử các dòng đã bán (sold) vẫn được giữ nguyên.`,
+                        onConfirm: async () => {
+                          const r = await fetch(`/api/reseller/stock?product_id=${encodeURIComponent(selectedProductId)}&mode=available`, { method: "DELETE" });
+                          const d = await r.json();
+                          setStatusMsg(`Đã xóa nhanh ${Number(d.deleted || 0).toLocaleString("vi-VN")} dòng chưa bán.`);
+                          await Promise.all([loadStock(selectedProductId, stockStatusFilter), loadAll()]);
+                        },
+                      })
+                    }
+                  >
+                    Xóa hết chưa bán ({stockSummary.available})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={stockSummary.sold === 0}
+                    onClick={() =>
+                      openConfirmDelete({
+                        title: "Dọn các dòng ĐÃ BÁN",
+                        message: `Xóa ${stockSummary.sold.toLocaleString("vi-VN")} dòng trạng thái sold khỏi danh sách kho (không ảnh hưởng lịch sử đơn hàng)?`,
+                        onConfirm: async () => {
+                          const r = await fetch(`/api/reseller/stock?product_id=${encodeURIComponent(selectedProductId)}&mode=sold`, { method: "DELETE" });
+                          const d = await r.json();
+                          setStatusMsg(`Đã dọn ${Number(d.deleted || 0).toLocaleString("vi-VN")} dòng đã bán.`);
+                          await Promise.all([loadStock(selectedProductId, stockStatusFilter), loadAll()]);
+                        },
+                      })
+                    }
+                  >
+                    Dọn đã bán ({stockSummary.sold})
+                  </Button>
+                </div>
+
+                {stockSummary.available > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Input
+                      type="number"
+                      min={1}
+                      value={trimStockQty}
+                      onChange={(e) => setTrimStockQty(e.target.value)}
+                      placeholder="Nhập số N..."
+                      className="w-28 text-xs"
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!Number(trimStockQty)}
+                      onClick={() => {
+                        const n = Math.max(1, parseInt(trimStockQty, 10) || 0);
+                        openConfirmDelete({
+                          title: `Xóa ${n.toLocaleString("vi-VN")} dòng mới nạp nhất`,
+                          message: `Xác nhận xóa ${n.toLocaleString("vi-VN")} dòng available mới thêm gần nhất?`,
+                          onConfirm: async () => {
+                            const r = await fetch(`/api/reseller/stock?product_id=${encodeURIComponent(selectedProductId)}&mode=trim_last&count=${n}`, { method: "DELETE" });
+                            const d = await r.json();
+                            setTrimStockQty("");
+                            setStatusMsg(`Đã xóa ${Number(d.deleted || 0).toLocaleString("vi-VN")} dòng mới nhất.`);
+                            await Promise.all([loadStock(selectedProductId, stockStatusFilter), loadAll()]);
+                          },
+                        });
+                      }}
+                    >
+                      Xóa N dòng mới nhất
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={trimStockQty === "" || Number(trimStockQty) < 0}
+                      onClick={() => {
+                        const n = Math.max(0, parseInt(trimStockQty, 10) || 0);
+                        openConfirmDelete({
+                          title: `Chỉ giữ lại ${n.toLocaleString("vi-VN")} dòng chưa bán`,
+                          message: `Giữ lại đúng ${n.toLocaleString("vi-VN")} dòng cũ nhất và xóa toàn bộ phần dư còn lại?`,
+                          onConfirm: async () => {
+                            const r = await fetch(`/api/reseller/stock?product_id=${encodeURIComponent(selectedProductId)}&mode=keep_first&count=${n}`, { method: "DELETE" });
+                            const d = await r.json();
+                            setTrimStockQty("");
+                            setStatusMsg(`Đã giữ lại ${n.toLocaleString("vi-VN")} dòng và xóa ${Number(d.deleted || 0).toLocaleString("vi-VN")} dòng dư.`);
+                            await Promise.all([loadStock(selectedProductId, stockStatusFilter), loadAll()]);
+                          },
+                        });
+                      }}
+                    >
+                      Giữ lại N dòng
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2 max-h-[500px] overflow-y-auto">
               {stockItems.map((item) => (
                 <div key={item.id} className="flex items-center justify-between gap-2 p-2 rounded border border-border text-xs">
@@ -1107,6 +1251,7 @@ export default function ResellerPage() {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" variant="secondary" onClick={handleLoadAllSourceProducts}>
+                Xem tất cả SP từ Canboso / Dmobot
                 Xem tất cả SP từ các Shop API
               </Button>
               <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>

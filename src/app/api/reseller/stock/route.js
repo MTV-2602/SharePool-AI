@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import {
   addManualStockItems,
+  bulkDeleteManualStock,
+  countStockSummary,
   deleteManualStockItem,
   getProductById,
   listStockItems,
@@ -15,8 +17,11 @@ export async function GET(request) {
     const productId = url.searchParams.get("product_id");
     const status = url.searchParams.get("status") || "available";
     const limit = Number(url.searchParams.get("limit") || 200);
-    const items = await listStockItems({ productId, status, limit });
-    return NextResponse.json({ items });
+    const [items, summary] = await Promise.all([
+      listStockItems({ productId, status, limit }),
+      productId ? countStockSummary(productId) : Promise.resolve(null),
+    ]);
+    return NextResponse.json({ items, summary });
   } catch (err) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
@@ -58,6 +63,14 @@ export async function DELETE(request) {
   try {
     const url = new URL(request.url);
     const id = url.searchParams.get("id");
+    const productId = url.searchParams.get("product_id");
+    const mode = url.searchParams.get("mode");
+    const count = Number(url.searchParams.get("count") || 0);
+
+    if (productId && mode) {
+      const res = await bulkDeleteManualStock(productId, { mode, count });
+      return NextResponse.json({ ok: true, ...res });
+    }
     if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 });
     const ok = await deleteManualStockItem(id);
     return NextResponse.json({ ok });

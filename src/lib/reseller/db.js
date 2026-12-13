@@ -274,7 +274,25 @@ export async function listStockItems({ productId, status = "available", limit = 
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   params.push(Math.min(Math.max(Number(limit) || 100, 1), 1000));
-  return db.all(`SELECT * FROM reseller_stock_items ${whereSql} ORDER BY created_at ASC LIMIT ?`, params) || [];
+  return db.all(
+    `SELECT * FROM reseller_stock_items ${whereSql} ORDER BY CASE WHEN status = 'available' THEN 0 ELSE 1 END, rowid DESC LIMIT ?`,
+    params
+  ) || [];
+}
+
+export async function countStockSummary(productId) {
+  const db = await getAdapter();
+  const rows = db.all(
+    "SELECT status, COUNT(*) as c FROM reseller_stock_items WHERE product_id = ? GROUP BY status",
+    [productId]
+  ) || [];
+  let available = 0;
+  let sold = 0;
+  for (const r of rows) {
+    if (r.status === "available") available = Number(r.c || 0);
+    else if (r.status === "sold") sold += Number(r.c || 0);
+  }
+  return { available, sold, total: available + sold };
 }
 
 export async function countManualStock(productId) {
@@ -326,6 +344,42 @@ export async function deleteManualStockItem(id) {
   const db = await getAdapter();
   const res = db.run("DELETE FROM reseller_stock_items WHERE id = ?", [id]);
   return (res?.changes || 0) > 0;
+}
+
+export async function bulkDeleteManualStock(productId, { mode = "available", count = 0 } = {}) {
+  const db = await getAdapter();
+  const pid = String(productId || "").trim();
+  if (!pid) return { deleted: 0 };
+  const n = Math.max(0, parseInt(count, 10) || 0);
+
+  let changes = 0;
+  if (mode === "available") {
+    changes = db.run("DELETE FROM reseller_stock_items WHERE product_id = ? AND status = 'available'", [pid])?.changes || 0;
+  } else if (mode === "sold") {
+    changes = db.run("DELETE FROM reseller_stock_items WHERE product_id = ? AND status = 'sold'", [pid])?.changes || 0;
+  } else if (mode === "all") {
+    changes = db.run("DELETE FROM reseller_stock_items WHERE product_id = ?", [pid])?.changes || 0;
+  } else if (mode === "trim_last" && n > 0) {
+    changes = db.run(
+      `DELETE FROM reseller_stock_items WHERE rowid IN (
+         SELECT rowid FROM reseller_stock_items
+         WHERE product_id = ? AND status = 'available'
+         ORDER BY created_at DESC, rowid DESC LIMIT ?
+       )`,
+      [pid, n]
+    )?.changes || 0;
+  } else if (mode === "keep_first") {
+    changes = db.run(
+      `DELETE FROM reseller_stock_items
+       WHERE product_id = ? AND status = 'available' AND rowid NOT IN (
+         SELECT rowid FROM reseller_stock_items
+         WHERE product_id = ? AND status = 'available'
+         ORDER BY created_at ASC, rowid ASC LIMIT ?
+       )`,
+      [pid, pid, n]
+    )?.changes || 0;
+  }
+  return { deleted: changes };
 }
 
 /**
