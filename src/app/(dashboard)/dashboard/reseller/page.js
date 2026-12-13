@@ -713,11 +713,12 @@ export default function ResellerPage() {
                           Chỉnh nguồn / Sửa
                         </Button>
                         <Button
-                          type="button"
                           size="sm"
-                          variant="secondary"
-                          fullWidth
-                          onClick={handleAddRuleFromPicker}
+                          variant="ghost"
+                          onClick={() => {
+                            setSelectedProductId(p.id);
+                            setTab("stock");
+                          }}
                         >
                           Kho tay
                         </Button>
@@ -745,89 +746,45 @@ export default function ResellerPage() {
                           Xóa
                         </Button>
                       </div>
-                    </>
-                  ) : (
-                    <div>
-                      <textarea
-                        rows={5}
-                        value={prodForm.sourceRulesJson}
-                        onChange={(e) => setProdForm({ ...prodForm, sourceRulesJson: e.target.value })}
-                        className="w-full rounded-lg border border-border bg-bg-secondary p-2 font-mono text-xs"
-                      />
-                      <p className="text-[11px] text-text-muted mt-1">
-                        VD: <code>{`[{"type":"manual"},{"supplierId":"sup_xxx","productId":"SP-01"}]`}</code>
-                      </p>
                     </div>
-                  )}
-                </div>
 
-                <div className="flex gap-2">
-                  <Button type="submit" fullWidth>{prodForm.id ? "Cập nhật sản phẩm" : "Tạo sản phẩm"}</Button>
-                  {prodForm.id && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() => setProdForm(EMPTY_PROD_FORM)}
-                    >
-                      Hủy
-                    </Button>
-                  )}
-                </div>
-              </form>
-            </Card>
+                    {ruleList.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        {ruleList.map((r, rIdx) => {
+                          const info = describeRule(r);
+                          return (
+                            <span
+                              key={`${p.id}_rule_${rIdx}`}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border bg-sidebar/60"
+                            >
+                              <b>#{rIdx + 1}</b> {info.title}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
 
-            <div className="lg:col-span-2 space-y-4">
-              {products.length === 0 ? (
-                <Card className="p-6 text-center text-sm text-text-muted">
-                  Chưa có sản phẩm nào. Tạo sản phẩm bên trái để lấy 2 URL gắn vào DataMMO Repository.
-                </Card>
-              ) : (
-                products.map((p) => {
-                  const stockUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
-                  const buyUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
-                  const check = stockCheckResult[p.sku_key];
-                  const ruleList = Array.isArray(p.source_priority) ? p.source_priority : [];
-                  return (
-                    <Card key={p.id} className="p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
+                    {check && (
+                      <div className="text-xs p-2 rounded bg-sidebar/60 border border-border space-y-1">
                         <div>
                           Tổng tồn gửi DataMMO: <b className="text-green-500">{check.stock}</b>
                         </div>
-                        <div className="flex flex-wrap gap-2">
-                          <Button size="sm" variant="secondary" onClick={() => handleCheckStock(p.sku_key)}>
-                            Check tồn tổng
-                          </Button>
-                          <Button size="sm" variant="secondary" onClick={() => openProductInEditor(p)}>
-                            + Thêm / Sửa nguồn
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              setSelectedProductId(p.id);
-                              setTab("stock");
-                            }}
-                          >
-                            Nạp kho tay
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              openConfirmDelete({
-                                title: "Xác nhận xóa sản phẩm",
-                                message: `Bạn có chắc muốn xóa sản phẩm "${p.name}" (key: ${p.sku_key})? Thao tác này cũng xóa kho thủ công của sản phẩm và không thể hoàn tác.`,
-                                onConfirm: async () => {
-                                  await fetch(`/api/reseller/products?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
-                                  await loadAll();
-                                },
-                              })
-                            }
-                          >
-                            Xóa
-                          </Button>
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
+                          {(check.breakdown || []).map((b, bIdx) => (
+                            <span key={`${p.id}_chk_${bIdx}`}>
+                              <b>{b.supplierName}</b>: <b className="text-text-primary">{b.stock}</b>
+                              {b.cappedByBalance && (
+                                <span className="text-amber-500">
+                                  {" "}
+                                  (shop còn {b.rawStock}, ví {Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
+                                </span>
+                              )}
+                              {b.error ? <span className="text-red-500"> ({b.error})</span> : ""}
+                            </span>
+                          ))}
                         </div>
                       </div>
+                    )}
 
                     <div className="space-y-1.5 text-xs pt-1 border-t border-border/40">
                       <div className="flex items-center gap-2">
@@ -1405,6 +1362,7 @@ export default function ResellerPage() {
                                   ))}
                                 </select>
                               )}
+                            </div>
                             <div className="max-h-72 overflow-y-auto space-y-0.5">
                               {renderCatalogRows(s.id, s.name, s.type, cat.products, kw, onlyInStock)}
                             </div>
@@ -1532,7 +1490,6 @@ export default function ResellerPage() {
             />
           </div>
 
-          {/* Multi-source priority builder */}
           <div className="p-3 rounded-lg border border-border bg-sidebar/40 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold">
@@ -1732,3 +1689,4 @@ export default function ResellerPage() {
     </div>
   );
 }
+
