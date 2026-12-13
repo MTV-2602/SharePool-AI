@@ -11,9 +11,9 @@
 
 | Thành phần | Thông số cấu hình thực tế | Ghi chú vận hành |
 | :--- | :--- | :--- |
-| **VPS Public IPv4** | `161.118.250.92` | Gán tĩnh trên card mạng OCI `ens3` |
+| **VPS Public IPv4** | `<VPS_IP>` | Gán tĩnh trên card mạng OCI `ens3` |
 | **VPS User / SSH Port** | `ubuntu` / Cổng `22` | Xác thực bằng SSH Key |
-| **Đường dẫn SSH Key** | `C:\Users\vinhmt\Downloads\ssh-key-2026-07-27.key` | Khóa cá nhân (không chia sẻ) |
+| **Đường dẫn SSH Key** | `<PATH_TO_SSH_KEY>` | Khóa cá nhân (không chia sẻ) |
 | **Cấu hình phần cứng** | 1 OCPU / 1GB RAM vật lý + 2GB SWAP đệm | Nghiêm cấm chạy build nặng trực tiếp |
 | **Cổng dịch vụ 9Router** | `20127` (HTTP nội bộ) | Cloudflare proxy từ cổng 443 về 20127 |
 | **Tên miền Production** | `https://ainoname.site` | SSL Full qua Cloudflare Origin Rules |
@@ -22,11 +22,11 @@
 | **Thư mục Backup DB** | `/home/ubuntu/9router/data/db/backups` | Lưu lịch sử snapshot SQLite |
 | **Tiến trình PM2 chính** | `9router` (App Next.js) | Chạy chế độ `next start -p 20127` |
 | **Tiến trình PM2 Proxy** | `ipv6-relay` (Node.js relay đa IP) | Chạy 8 cổng `10001` - `10008` qua IPv6 riêng |
-| **Telegram Bot Backup** | `ainoname9_bot` (Token: `8951459282:AAGkC1...`) | Tự động bắn file DB về ID: `6352706510`, `5690689202` |
+| **Telegram Bot Backup** | `<TELEGRAM_BOT_USERNAME>` (Token: `<TELEGRAM_BOT_TOKEN>`) | Tự động bắn file DB về ID: `<ALLOWED_USER_IDS>` |
 
 ### ⚡ Lệnh SSH kết nối nhanh (PowerShell Windows):
 ```powershell
-ssh -i "C:\Users\vinhmt\Downloads\ssh-key-2026-07-27.key" -o StrictHostKeyChecking=no ubuntu@161.118.250.92
+ssh -i "<PATH_TO_SSH_KEY>" -o StrictHostKeyChecking=no ubuntu@<VPS_IP>
 ```
 
 ---
@@ -98,11 +98,14 @@ mkdir -p /home/ubuntu/9router/data/db/backups
 cat << 'EOF' > /home/ubuntu/9router/.env
 PORT=20127
 NODE_ENV=production
-ADMIN_KEY=admin123
+INITIAL_PASSWORD=<ADMIN_PASSWORD>
+DATA_DIR=./data
+OBSERVABILITY_ENABLED=false
 NEXT_PUBLIC_CLOUD_URL=https://ainoname.site
-JWT_SECRET=fd5480c996152dc2dc6660efa83033f842f9a4df6cb48e6c5c1a7695bc1b2926
-TELEGRAM_BOT_TOKEN=8951459282:AAGkC1wR3vh4oAKxzA4LoPO6ECMXke8u97c
-ALLOWED_USER_IDS=6352706510,5690689202
+JWT_SECRET=<RANDOM_64_HEX>
+TELEGRAM_BOT_TOKEN=<TELEGRAM_BOT_TOKEN>
+ALLOWED_USER_IDS=<ALLOWED_USER_IDS>
+DATAMMO_API_TOKEN=<DATAMMO_API_TOKEN>
 EOF
 ```
 
@@ -110,16 +113,16 @@ EOF
 
 ## PHẦN 2: CẤU HÌNH CLOUDFLARE & TÊN MIỀN (REVERSE PROXY & ORIGIN RULES)
 
-Cloudflare đóng vai trò là lớp bảo vệ WAF, tự động cấp phát SSL miễn phí và che giấu IP VPS gốc `161.118.250.92`.
+Cloudflare đóng vai trò là lớp bảo vệ WAF, tự động cấp phát SSL miễn phí và che giấu IP VPS gốc `<VPS_IP>`.
 
 ### 1. Trỏ DNS Records
 Truy cập **Cloudflare Dashboard** $\rightarrow$ Chọn tên miền `ainoname.site` $\rightarrow$ **DNS** $\rightarrow$ **Records**:
 
 | Type | Name | Content / IPv4 | Proxy status | Mục đích |
 | :--- | :--- | :--- | :--- | :--- |
-| **A** | `@` | `161.118.250.92` | 🟠 **Proxied** | Truy cập trang chủ & login |
-| **A** | `api` | `161.118.250.92` | 🟠 **Proxied** | Endpoint API (`https://api.ainoname.site/v1`) |
-| **A** | `www` | `161.118.250.92` | 🟠 **Proxied** | Tên miền phụ www |
+| **A** | `@` | `<VPS_IP>` | 🟠 **Proxied** | Truy cập trang chủ & login |
+| **A** | `api` | `<VPS_IP>` | 🟠 **Proxied** | Endpoint API (`https://api.ainoname.site/v1`) |
+| **A** | `www` | `<VPS_IP>` | 🟠 **Proxied** | Tên miền phụ www |
 
 ### 2. Thiết lập SSL/TLS
 1. Vào **SSL/TLS** $\rightarrow$ **Overview**: Chọn chế độ **Full** (hoặc **Flexible**).
@@ -143,7 +146,7 @@ Khi tạo Cloudflare API Token dùng cho scripts hoặc worker:
 ## PHẦN 3: KIẾN TRÚC XOAY MULTI-IPV6 RELAY CHỐNG BAN TÀI KHOẢN AI
 
 ### 🎯 Tại sao phải dùng Local IPv6 Relay?
-- **Vấn đề của IPv4 duy nhất:** Nếu tất cả các tài khoản Google Antigravity / Claude cùng gửi request từ 1 địa chỉ IPv4 (`161.118.250.92`), upstream Google sẽ phát hiện lưu lượng bất thường từ cùng 1 IP $\rightarrow$ Dẫn đến lỗi `429 RESOURCE_EXHAUSTED` hoặc khóa tạm thời tài khoản trong 60 phút.
+- **Vấn đề của IPv4 duy nhất:** Nếu tất cả các tài khoản Google Antigravity / Claude cùng gửi request từ 1 địa chỉ IPv4 (`<VPS_IP>`), upstream Google sẽ phát hiện lưu lượng bất thường từ cùng 1 IP $\rightarrow$ Dẫn đến lỗi `429 RESOURCE_EXHAUSTED` hoặc khóa tạm thời tài khoản trong 60 phút.
 - **Vấn đề của Cloudflare Worker proxy:** Cloudflare Worker Free giới hạn thời gian CPU execution và socket timeout. Khi người dùng gửi ngữ cảnh dài (~200k tokens) hoặc model suy nghĩ lâu, Cloudflare Worker sẽ tự ngắt kết nối gây lỗi `[502]: fetch connect timeout`.
 - **Giải pháp Multi-IPv6 Relay nội bộ:** Oracle cấp miễn phí dải IPv6 `/64` với hàng tỷ IP công cộng. Bằng cách gán 8 địa chỉ IPv6 GUA khác nhau lên card mạng VPS và chạy tiến trình trung chuyển `ipv6-relay.js` ngay trên VPS:
   1. Mỗi tài khoản AI được cấp 1 cổng proxy riêng (`127.0.0.1:10001` - `10008`).
@@ -154,11 +157,11 @@ Khi tạo Cloudflare API Token dùng cho scripts hoặc worker:
 
 ### Bước 1: Cấu hình IPv6 trên hạ tầng Oracle Cloud Console
 1. **Bật IPv6 trên VCN:**
-   - Vào **Networking** $\rightarrow$ **Virtual cloud networks** $\rightarrow$ Chọn VCN của bạn (vd: `vcn-20260727-1732`).
+   - Vào **Networking** $\rightarrow$ **Virtual cloud networks** $\rightarrow$ Chọn VCN của bạn (vd: `<VCN_NAME>`).
    - Vào mục **IPv6 Prefixes** $\rightarrow$ Bấm **Add IPv6 Prefix** $\rightarrow$ Chọn **Oracle-allocated IPv6 prefix (/56)** $\rightarrow$ Bấm **Add**.
 2. **Gán dải IPv6 cho Subnet:**
    - Vào mục **Subnets** $\rightarrow$ Chọn Subnet của VPS.
-   - Vào mục **IPv6 Prefixes** $\rightarrow$ Bấm **Add IPv6 Prefix** $\rightarrow$ Nhập tiền tố `/64` (vd: `2603:c024:4526:4c00::/64`) $\rightarrow$ Bấm **Add**.
+   - Vào mục **IPv6 Prefixes** $\rightarrow$ Bấm **Add IPv6 Prefix** $\rightarrow$ Nhập tiền tố `/64` (vd: `<IPV6_PREFIX>::/64`) $\rightarrow$ Bấm **Add**.
 3. **Cập nhật Route Table:**
    - Vào **Route Tables** của Subnet $\rightarrow$ Chọn **Default Route Table**.
    - Bấm **Add Route Rules**:
@@ -179,15 +182,15 @@ Khi tạo Cloudflare API Token dùng cho scripts hoặc worker:
    - Chọn tiền tố Subnet `/64`.
    - Chọn **Automatically assign IPv6 addresses from prefix**.
    - Bấm **Assign**.
-3. Thực hiện lặp lại để gán đủ 8 địa chỉ IPv6 GUA công cộng (ví dụ 8 IP thực tế đã gán):
-   - `2603:c024:4526:4c00:0:3c5c:c67c:ef99`
-   - `2603:c024:4526:4c00:0:46bb:1740:759b`
-   - `2603:c024:4526:4c00:0:5b72:73a8:43d3`
-   - `2603:c024:4526:4c00:0:8ed:dc7d:79c9`
-   - `2603:c024:4526:4c00:0:a6b8:f106:60e7`
-   - `2603:c024:4526:4c00:0:bc0c:9310:fd52`
-   - `2603:c024:4526:4c00:0:ceae:7de8:450b`
-   - `2603:c024:4526:4c00:0:d013:5ad1:c907`
+3. Thực hiện lặp lại để gán đủ 8 địa chỉ IPv6 GUA công cộng (ví dụ 8 IP mẫu):
+   - `<IPV6_ADDR_1>`
+   - `<IPV6_ADDR_2>`
+   - `<IPV6_ADDR_3>`
+   - `<IPV6_ADDR_4>`
+   - `<IPV6_ADDR_5>`
+   - `<IPV6_ADDR_6>`
+   - `<IPV6_ADDR_7>`
+   - `<IPV6_ADDR_8>`
 
 *Lưu ý: Hệ điều hành Ubuntu trên OCI sẽ tự động đồng bộ và gán các IP này vào card mạng `ens3` mà không cần chỉnh sửa file netplan thủ công.*
 
@@ -202,14 +205,14 @@ const net = require("net");
 
 // Danh sách 8 địa chỉ IPv6 GUA được cấp từ Oracle Cloud
 const IPS = [
-  "2603:c024:4526:4c00:0:3c5c:c67c:ef99", // Port 10001
-  "2603:c024:4526:4c00:0:46bb:1740:759b", // Port 10002
-  "2603:c024:4526:4c00:0:5b72:73a8:43d3", // Port 10003
-  "2603:c024:4526:4c00:0:8ed:dc7d:79c9",  // Port 10004
-  "2603:c024:4526:4c00:0:a6b8:f106:60e7", // Port 10005
-  "2603:c024:4526:4c00:0:bc0c:9310:fd52", // Port 10006
-  "2603:c024:4526:4c00:0:ceae:7de8:450b", // Port 10007
-  "2603:c024:4526:4c00:0:d013:5ad1:c907"  // Port 10008
+  "<IPV6_ADDR_1>", // Port 10001
+  "<IPV6_ADDR_2>", // Port 10002
+  "<IPV6_ADDR_3>", // Port 10003
+  "<IPV6_ADDR_4>", // Port 10004
+  "<IPV6_ADDR_5>", // Port 10005
+  "<IPV6_ADDR_6>", // Port 10006
+  "<IPV6_ADDR_7>", // Port 10007
+  "<IPV6_ADDR_8>"  // Port 10008
 ];
 
 IPS.forEach((ip, index) => {
@@ -273,12 +276,12 @@ Kết quả hiển thị đủ 8 cổng từ `10001` đến `10008` trên `127.0
    - Pool 7: `http://127.0.0.1:10007`
    - Pool 8: `http://127.0.0.1:10008`
 3. Vào mục **Connections** (Tài khoản AI) $\rightarrow$ Chỉnh sửa từng tài khoản và gán vào một Proxy Pool riêng biệt:
-   - `team89a6@gmail.com` $\rightarrow$ Gán Pool cổng `10004`
-   - `gio26022004@gmail.com` $\rightarrow$ Gán Pool cổng `10005`
-   - `hausieucapvippro13@gmail.com` $\rightarrow$ Gán Pool cổng `10001`
-   - `vinhpromaidinh1234@gmail.com` $\rightarrow$ Gán Pool cổng `10002`
-   - `vinhpromaidinh123@gmail.com` $\rightarrow$ Gán Pool cổng `10006`
-   - `vinhpromaidinh321@gmail.com` $\rightarrow$ Gán Pool cổng `10007`
+   - `<ACCOUNT_EMAIL_1>` $\rightarrow$ Gán Pool cổng `10004`
+   - `<ACCOUNT_EMAIL_2>` $\rightarrow$ Gán Pool cổng `10005`
+   - `<ACCOUNT_EMAIL_3>` $\rightarrow$ Gán Pool cổng `10001`
+   - `<ACCOUNT_EMAIL_4>` $\rightarrow$ Gán Pool cổng `10002`
+   - `<ACCOUNT_EMAIL_5>` $\rightarrow$ Gán Pool cổng `10006`
+   - `<ACCOUNT_EMAIL_6>` $\rightarrow$ Gán Pool cổng `10007`
    *(Mỗi tài khoản một IP riêng biệt, không ai đụng chạm ai!)*
 
 ---
@@ -313,15 +316,15 @@ powershell -ExecutionPolicy Bypass -File "C:\Users\vinhmt\.gemini\config\skills\
 **Cơ chế hoạt động:**
 - Tạo bản sao lưu an toàn cục bộ trong `/home/ubuntu/9router/data/db/backups/`.
 - Nén file bằng `gzip` giúp dung lượng giảm từ ~30MB xuống chỉ còn **7-8MB**.
-- Tải trực tiếp file `.sqlite.gz` về thư mục `C:\Users\vinhmt\Downloads`.
-- Bot Telegram `ainoname9_bot` tự động gửi file đính kèm vào tin nhắn riêng cho Telegram ID `6352706510` và `5690689202`.
+- Tải trực tiếp file `.sqlite.gz` về thư mục `<LOCAL_DOWNLOADS_DIR>`.
+- Bot Telegram `<TELEGRAM_BOT_USERNAME>` tự động gửi file đính kèm vào tin nhắn riêng cho Telegram ID `<TELEGRAM_USER_ID_1>` và `<TELEGRAM_USER_ID_2>`.
 
 ---
 
 ### 2. Khôi phục / Nạp lại Database (Restore Database)
 Khi muốn nạp lại một file backup bất kỳ lên VPS:
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Users\vinhmt\.gemini\config\skills\vps\scripts\restore-db.ps1" -BackupFile "C:\Users\vinhmt\Downloads\9router-data-20261114_120000.sqlite.gz"
+powershell -ExecutionPolicy Bypass -File "C:\Users\vinhmt\.gemini\config\skills\vps\scripts\restore-db.ps1" -BackupFile "<LOCAL_DOWNLOADS_DIR>\9router-data-20261114_120000.sqlite.gz"
 ```
 **Cơ chế bảo vệ dữ liệu 5 lớp:**
 1. Tự động sao lưu database hiện tại trên VPS trước khi ghi đè để phòng ngừa nhầm lẫn.
@@ -337,7 +340,7 @@ powershell -ExecutionPolicy Bypass -File "C:\Users\vinhmt\.gemini\config\skills\
 ### 1. Sự cố: Cloudflare hiển thị lỗi "521 Web Server Is Down"
 - **Nguyên nhân:** Ứng dụng Next.js trên VPS bị tắt, port 20127 không phản hồi hoặc PM2 gặp sự cố.
 - **Cách khắc phục:**
-  1. SSH vào VPS: `ssh -i "C:\Users\vinhmt\Downloads\ssh-key-2026-07-27.key" ubuntu@161.118.250.92`
+  1. SSH vào VPS: `ssh -i "<PATH_TO_SSH_KEY>" ubuntu@<VPS_IP>`
   2. Kiểm tra trạng thái: `pm2 status`
   3. Nếu `9router` hiển thị `errored` hoặc `stopped`: Xem log lỗi bằng `pm2 logs 9router --lines 50`
   4. Khởi động lại: `pm2 restart 9router`
@@ -391,7 +394,7 @@ pm2 restart all
 sudo netstat -tlpn | grep -E '20127|1000'
 
 # 7. Kiểm tra kết nối ra ngoài Internet bằng IPv6 bất kỳ
-curl -6 -I https://www.google.com --interface 2603:c024:4526:4c00:0:3c5c:c67c:ef99
+curl -6 -I https://www.google.com --interface <IPV6_ADDR_1>
 ```
 
 ---
@@ -401,17 +404,17 @@ curl -6 -I https://www.google.com --interface 2603:c024:4526:4c00:0:3c5c:c67c:ef
 ### Bước 1: Tạo Key trên Admin Dashboard
 1. Truy cập `https://ainoname.site/dashboard/client-keys`.
 2. Bấm **Tạo Key mới** $\rightarrow$ Điền tên khách hàng $\rightarrow$ Cài đặt hạn mức token hoặc không giới hạn $\rightarrow$ Bấm **Tạo Key**.
-3. Sao chép chuỗi mã Key tạo ra (ví dụ: `sk-913895af49422e...`).
+3. Sao chép chuỗi mã Key tạo ra (ví dụ: `sk-<CLIENT_API_KEY>`).
 
 ### Bước 2: Thông tin cấu hình gửi khách hàng
 * **Base URL:** `https://api.ainoname.site/v1`
-* **API Key:** `sk-913895af49422e...`
+* **API Key:** `sk-<CLIENT_API_KEY>`
 * **Web Kiểm tra Token Trực Tiếp (Client Portal):** `https://ainoname.site/login` *(Khách chỉ cần dán mã `sk-...` là xem được hạn ngạch, số token đã dùng theo từng nhà cung cấp).*
 
 **File mẫu cấu hình `config.toml` (dành cho Codex Desktop / Cursor / Cline):**
 ```toml
 [model_providers.openai-custom]
-experimental_bearer_token = "sk-913895af49422e..."
+experimental_bearer_token = "sk-<CLIENT_API_KEY>"
 name = "VinAi"
 base_url = "https://api.ainoname.site/v1"
 wire_api = "responses"
