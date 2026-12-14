@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import {
+  addManualStockItems,
   countManualStock,
   getOrderByExternalId,
   getProductById,
@@ -15,6 +16,93 @@ import { sendTelegramAlert } from "@/lib/telegramAlert";
 const LOW_BALANCE_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 const lowBalanceAlertAt = new Map();
 const overMaxPriceAlertAt = new Map();
+const supplierLockQueues = new Map();
+
+/**
+ * Serialize concurrent purchases touching the same supplier wallet or order id
+ * (deadlock-free via sorted key acquisition).
+ */
+async function withResourceLocks(keys = [], fn) {
+  const uniqueSorted = Array.from(new Set(keys.filter(Boolean).map(String))).sort();
+  if (uniqueSorted.length === 0) return fn();
+
+  const releases = [];
+  for (const key of uniqueSorted) {
+    const prev = supplierLockQueues.get(key) || Promise.resolve();
+    let releaseCurrent;
+    const next = new Promise((resolve) => {
+      releaseCurrent = resolve;
+    });
+    const tail = prev.then(() => next);
+    supplierLockQueues.set(key, tail);
+    await prev;
+    releases.push(() => {
+      releaseCurrent();
+      if (supplierLockQueues.get(key) === tail) {
+        supplierLockQueues.delete(key);
+      }
+    });
+  }
+
+  try {
+    return await fn();
+  } finally {
+    for (let i = releases.length - 1; i >= 0; i -= 1) {
+      releases[i]();
+    }
+  }
+}
+
+function getShopGroupKey(ruleOrEntry) {
+  const rType = String(ruleOrEntry?.type || "").toLowerCase();
+  if (rType === "manual" || ruleOrEntry?.supplierId === "manual") return "manual";
+  return String(ruleOrEntry?.supplierId || rType || "unknown");
+}
+
+function buildShopRankMap(rules = []) {
+  const rankMap = new Map();
+  let nextRank = 0;
+  for (const r of rules) {
+    const key = getShopGroupKey(r);
+    if (key === "manual") {
+      rankMap.set("manual", -1);
+    } else if (!rankMap.has(key)) {
+      rankMap.set(key, nextRank++);
+    }
+  }
+  return rankMap;
+}
+
+function compareByRoutingMode(a, b, { routingMode = "priority", shopRankMap, indexA = 0, indexB = 0 }) {
+  const keyA = getShopGroupKey(a);
+  const keyB = getShopGroupKey(b);
+  const manualA = keyA === "manual" ? 0 : 1;
+  const manualB = keyB === "manual" ? 0 : 1;
+  if (manualA !== manualB) return manualA - manualB;
+
+  const priceA = Number(a.unitPrice || 0);
+  const priceB = Number(b.unitPrice || 0);
+  const pricedA = priceA > 0 ? 0 : 1;
+  const pricedB = priceB > 0 ? 0 : 1;
+
+  if (routingMode === "cheapest") {
+    if (pricedA !== pricedB) return pricedA - pricedB;
+    if (priceA !== priceB) return priceA - priceB;
+  }
+
+  const rankA = shopRankMap?.get(keyA) ?? 9999;
+  const rankB = shopRankMap?.get(keyB) ?? 9999;
+  if (rankA !== rankB) return rankA - rankB;
+
+  // Within the SAME shop, always prefer cheapest known price first!
+  if (pricedA !== pricedB) return pricedA - pricedB;
+  if (priceA !== priceB) return priceA - priceB;
+  return indexA - indexB;
+}
+
+function isAmbiguousTimeoutError(errMsg) {
+  return /timeout|timed out|etimedout|econnreset|fetch failed|abort|502|504/i.test(String(errMsg || ""));
+}
 
 function isRuleDisabled(rule) {
   return rule?.disabled === true || rule?.enabled === false;
@@ -264,21 +352,16 @@ export async function checkProductStock(skuKeyOrProduct) {
     }
   }
 
+  const shopRankMap = buildShopRankMap(rules);
   const allocationIndices = breakdown.map((_, i) => i);
-  if (product.routing_mode === "cheapest") {
-    allocationIndices.sort((ia, ib) => {
-      const a = breakdown[ia];
-      const b = breakdown[ib];
-      const aManual = a.type === "manual" ? 0 : 1;
-      const bManual = b.type === "manual" ? 0 : 1;
-      if (aManual !== bManual) return aManual - bManual;
-      const aPriced = a.unitPrice > 0 ? 0 : 1;
-      const bPriced = b.unitPrice > 0 ? 0 : 1;
-      if (aPriced !== bPriced) return aPriced - bPriced;
-      if (a.unitPrice !== b.unitPrice) return a.unitPrice - b.unitPrice;
-      return ia - ib;
-    });
-  }
+  allocationIndices.sort((ia, ib) =>
+    compareByRoutingMode(breakdown[ia], breakdown[ib], {
+      routingMode: product.routing_mode,
+      shopRankMap,
+      indexA: ia,
+      indexB: ib,
+    })
+  );
 
   for (const idx of allocationIndices) {
     const entry = breakdown[idx];
@@ -356,6 +439,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
   let chosenResult = null;
   let chosenSupplier = null;
   let partialResult = null;
+  let timeoutWarning = false;
 
   const activeTargets = [];
   for (const rule of rules) {
@@ -364,6 +448,8 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
     if (!target) continue;
     activeTargets.push({ rule, ...target });
   }
+
+  const shopRankMap = buildShopRankMap(rules);
 
   // Always prioritize manual inventory first
   const manualTargets = activeTargets.filter((t) => t.supplier.type === "manual");
@@ -411,7 +497,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
       externalTargets.map(async (t, idx) => {
         const maxPrice = getRuleMaxPrice(t.rule, product);
         if (!t.adapter.getProductOffer) {
-          return { ...t, idx, unitPrice: 0 };
+          return { ...t, supplierId: t.supplier.id, type: t.supplier.type, idx, unitPrice: 0 };
         }
         try {
           const offer = await t.adapter.getProductOffer(t.supplier, t.rule, product);
@@ -441,7 +527,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
               };
             }
           }
-          return { ...t, idx, unitPrice };
+          return { ...t, supplierId: t.supplier.id, type: t.supplier.type, idx, unitPrice };
         } catch (err) {
           return { ...t, idx, skipReason: `${t.supplier.name}: ${err.message}` };
         }
@@ -457,15 +543,15 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
       }
     }
 
-    if (product.routing_mode === "cheapest") {
-      eligible.sort((a, b) => {
-        const aPriced = a.unitPrice > 0 ? 0 : 1;
-        const bPriced = b.unitPrice > 0 ? 0 : 1;
-        if (aPriced !== bPriced) return aPriced - bPriced;
-        if (a.unitPrice !== b.unitPrice) return a.unitPrice - b.unitPrice;
-        return a.idx - b.idx;
-      });
-    }
+    // Sort by shop rank (priority mode) or price (cheapest mode), always cheapest within same shop
+    eligible.sort((a, b) =>
+      compareByRoutingMode(a, b, {
+        routingMode: product.routing_mode,
+        shopRankMap,
+        indexA: a.idx,
+        indexB: b.idx,
+      })
+    );
 
     for (const { rule, supplier, adapter } of eligible) {
       try {
@@ -480,8 +566,11 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
           chosenSupplier = supplier;
           break;
         }
-        attemptErrors.push(`${supplier.name}: ${res.error || "failed"}`);
+        const errText = res.error || "failed";
+        if (isAmbiguousTimeoutError(errText)) timeoutWarning = true;
+        attemptErrors.push(`${supplier.name}: ${errText}`);
       } catch (err) {
+        if (isAmbiguousTimeoutError(err.message)) timeoutWarning = true;
         attemptErrors.push(`${supplier.name}: ${err.message}`);
       }
     }
@@ -494,17 +583,14 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
       const pt = String(b.rule?.productType || "").toLowerCase();
       return !b.disabled && !b.overMaxPrice && b.stock > 0 && pt !== "slot" && pt !== "upgrade_account";
     });
-    if (product.routing_mode === "cheapest") {
-      splittable.sort((a, b) => {
-        const aManual = a.type === "manual" ? 0 : 1;
-        const bManual = b.type === "manual" ? 0 : 1;
-        if (aManual !== bManual) return aManual - bManual;
-        const aPriced = a.unitPrice > 0 ? 0 : 1;
-        const bPriced = b.unitPrice > 0 ? 0 : 1;
-        if (aPriced !== bPriced) return aPriced - bPriced;
-        return (a.unitPrice || 0) - (b.unitPrice || 0);
-      });
-    }
+    splittable.sort((a, b) =>
+      compareByRoutingMode(a, b, {
+        routingMode: product.routing_mode,
+        shopRankMap,
+        indexA: 0,
+        indexB: 0,
+      })
+    );
     const maxSplittable = splittable.reduce((sum, b) => sum + b.stock, 0);
     if (maxSplittable >= qty) {
       let remaining = qty;
@@ -537,9 +623,12 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
             totalCost += Number(res.cost || 0);
             remaining -= take;
           } else {
-            attemptErrors.push(`${target.supplier.name}(gộp): ${res.error || res.status || "failed"}`);
+            const errText = res.error || res.status || "failed";
+            if (isAmbiguousTimeoutError(errText)) timeoutWarning = true;
+            attemptErrors.push(`${target.supplier.name}(gộp): ${errText}`);
           }
         } catch (err) {
+          if (isAmbiguousTimeoutError(err.message)) timeoutWarning = true;
           attemptErrors.push(`${target.supplier.name}(gộp): ${err.message}`);
         }
       }
@@ -568,7 +657,17 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
     }
   }
 
-  return { chosenResult, chosenSupplier, partialResult, attemptErrors };
+  return { chosenResult, chosenSupplier, partialResult, attemptErrors, timeoutWarning };
+}
+
+function getLockKeysForProduct(product, extOrderId) {
+  const rules = Array.isArray(product?.source_priority) ? product.source_priority : [{ type: "manual" }];
+  const keys = [`order:${extOrderId}`];
+  for (const r of rules) {
+    if (isRuleDisabled(r)) continue;
+    keys.push(`sup:${getShopGroupKey(r)}`);
+  }
+  return keys;
 }
 
 export async function fulfillOrder({
@@ -606,63 +705,71 @@ export async function fulfillOrder({
     return { ok: false, order: failedOrder, error: failedOrder.error_message };
   }
 
-  const { chosenResult, chosenSupplier, partialResult, attemptErrors } = await executePurchaseAttempt({
-    product,
-    qty,
-    supplierOrderPrefix: extOrderId,
-    extra,
-  });
+  return withResourceLocks(getLockKeysForProduct(product, extOrderId), async () => {
+    // Re-check idempotency inside lock in case an identical concurrent request just finished
+    const freshExisting = await getOrderByExternalId(extOrderId);
+    if (freshExisting && (freshExisting.status === "completed" || freshExisting.status === "pending")) {
+      return { ok: freshExisting.status === "completed", reused: true, order: freshExisting };
+    }
 
-  if (!chosenResult) {
-    const errMsg = attemptErrors.length > 0
-      ? attemptErrors.join(" | ")
-      : "Không có nguồn hàng khả dụng hoặc đã hết tồn kho";
-    const failedOrder = await upsertOrder({
+    const { chosenResult, chosenSupplier, partialResult, attemptErrors, timeoutWarning } = await executePurchaseAttempt({
+      product,
+      qty,
+      supplierOrderPrefix: extOrderId,
+      extra,
+    });
+
+    if (!chosenResult) {
+      const errMsg = attemptErrors.length > 0
+        ? attemptErrors.join(" | ")
+        : "Không có nguồn hàng khả dụng hoặc đã hết tồn kho";
+      const failedOrder = await upsertOrder({
+        external_order_id: extOrderId,
+        channel,
+        product_id: product.id,
+        sku_key: product.sku_key,
+        quantity: qty,
+        ...(partialResult ? {
+          supplier_id: "partial",
+          supplier_type: partialResult.supplierType,
+          supplier_order_code: partialResult.supplierOrderCode,
+          cost_amount: partialResult.cost,
+          delivered_items: partialResult.items,
+        } : {}),
+        status: "failed",
+        error_message: errMsg,
+        meta: { ...extra, ...(timeoutWarning ? { timeoutWarning: true } : {}) },
+      });
+      if (notifyTelegram) await notifyOrderTelegram(failedOrder, product.name);
+      return { ok: false, order: failedOrder, error: errMsg };
+    }
+
+    const savedOrder = await upsertOrder({
       external_order_id: extOrderId,
       channel,
       product_id: product.id,
       sku_key: product.sku_key,
       quantity: qty,
-      ...(partialResult ? {
-        supplier_id: "partial",
-        supplier_type: partialResult.supplierType,
-        supplier_order_code: partialResult.supplierOrderCode,
-        cost_amount: partialResult.cost,
-        delivered_items: partialResult.items,
-      } : {}),
-      status: "failed",
-      error_message: errMsg,
-      meta: extra,
+      supplier_id: chosenSupplier.id,
+      supplier_type: chosenSupplier.type,
+      supplier_order_code: chosenResult.supplierOrderCode || "",
+      cost_amount: chosenResult.cost || 0,
+      delivered_items: chosenResult.items || [],
+      status: chosenResult.status || "completed",
+      error_message: null,
+      meta: { ...extra, timeoutWarning: false },
     });
-    if (notifyTelegram) await notifyOrderTelegram(failedOrder, product.name);
-    return { ok: false, order: failedOrder, error: errMsg };
-  }
 
-  const savedOrder = await upsertOrder({
-    external_order_id: extOrderId,
-    channel,
-    product_id: product.id,
-    sku_key: product.sku_key,
-    quantity: qty,
-    supplier_id: chosenSupplier.id,
-    supplier_type: chosenSupplier.type,
-    supplier_order_code: chosenResult.supplierOrderCode || "",
-    cost_amount: chosenResult.cost || 0,
-    delivered_items: chosenResult.items || [],
-    status: chosenResult.status || "completed",
-    error_message: null,
-    meta: { ...extra },
+    if (notifyTelegram) {
+      await notifyOrderTelegram(savedOrder, product.name);
+    }
+
+    return {
+      ok: savedOrder.status === "completed",
+      order: savedOrder,
+      product,
+    };
   });
-
-  if (notifyTelegram) {
-    await notifyOrderTelegram(savedOrder, product.name);
-  }
-
-  return {
-    ok: savedOrder.status === "completed",
-    order: savedOrder,
-    product,
-  };
 }
 
 export async function retryOrder(externalOrderId, { notifyTelegram = true } = {}) {
@@ -677,72 +784,104 @@ export async function retryOrder(externalOrderId, { notifyTelegram = true } = {}
     return { ok: false, error: "Sản phẩm không tồn tại hoặc đang tắt", order };
   }
 
-  const existingItems = Array.isArray(order.delivered_items) ? order.delivered_items : [];
-  const totalQty = Math.max(1, Number(order.quantity || 1));
-  const neededQty = Math.max(0, totalQty - existingItems.length);
-  if (neededQty === 0 && existingItems.length > 0) {
-    const completed = await upsertOrder({
-      ...order,
-      status: "completed",
+  return withResourceLocks(getLockKeysForProduct(product, order.external_order_id), async () => {
+    const freshOrder = await getOrderByExternalId(externalOrderId);
+    if (!freshOrder) return { ok: false, error: "Không tìm thấy đơn hàng" };
+    if (freshOrder.status === "completed") return { ok: true, reused: true, order: freshOrder };
+
+    const existingItems = Array.isArray(freshOrder.delivered_items) ? freshOrder.delivered_items : [];
+    const totalQty = Math.max(1, Number(freshOrder.quantity || 1));
+    const neededQty = Math.max(0, totalQty - existingItems.length);
+    if (neededQty === 0 && existingItems.length > 0) {
+      const completed = await upsertOrder({
+        ...freshOrder,
+        status: "completed",
+        error_message: null,
+      });
+      return { ok: true, order: completed, product };
+    }
+
+    const retryCount = Number(freshOrder.meta?.retryCount || 0) + 1;
+    const retryPrefix = `${freshOrder.external_order_id}_r${retryCount}`.slice(0, 100);
+    const { chosenResult, chosenSupplier, partialResult, attemptErrors, timeoutWarning } = await executePurchaseAttempt({
+      product,
+      qty: neededQty,
+      supplierOrderPrefix: retryPrefix,
+      extra: freshOrder.meta || {},
+    });
+
+    if (!chosenResult) {
+      const mergedItems = partialResult ? [...existingItems, ...partialResult.items] : existingItems;
+      const mergedCost = Number(freshOrder.cost_amount || 0) + Number(partialResult?.cost || 0);
+      const mergedCodes = [freshOrder.supplier_order_code, partialResult?.supplierOrderCode].filter(Boolean).join(", ");
+      const mergedSupplierType = [freshOrder.supplier_type, partialResult?.supplierType].filter(Boolean).join(" + ");
+      const errMsg = attemptErrors.length > 0
+        ? attemptErrors.join(" | ")
+        : "Không có nguồn hàng khả dụng hoặc đã hết tồn kho";
+
+      const updatedFail = await upsertOrder({
+        ...freshOrder,
+        supplier_id: mergedItems.length > 0 ? (freshOrder.supplier_id || "partial") : freshOrder.supplier_id,
+        supplier_type: mergedSupplierType || freshOrder.supplier_type,
+        supplier_order_code: mergedCodes,
+        cost_amount: mergedCost,
+        delivered_items: mergedItems,
+        status: "failed",
+        error_message: errMsg,
+        meta: { ...(freshOrder.meta || {}), retryCount, ...(timeoutWarning ? { timeoutWarning: true } : {}) },
+      });
+      if (notifyTelegram) await notifyOrderTelegram(updatedFail, product.name);
+      return { ok: false, order: updatedFail, error: errMsg };
+    }
+
+    const finalItems = [...existingItems, ...(chosenResult.items || [])];
+    const finalCost = Number(freshOrder.cost_amount || 0) + Number(chosenResult.cost || 0);
+    const finalCodes = [freshOrder.supplier_order_code, chosenResult.supplierOrderCode].filter(Boolean).join(", ");
+    const finalSupplierType = existingItems.length > 0 && freshOrder.supplier_type
+      ? `${freshOrder.supplier_type} + ${chosenSupplier.type}`
+      : chosenSupplier.type;
+
+    const savedOrder = await upsertOrder({
+      ...freshOrder,
+      supplier_id: existingItems.length > 0 ? "multi" : chosenSupplier.id,
+      supplier_type: finalSupplierType,
+      supplier_order_code: finalCodes,
+      cost_amount: finalCost,
+      delivered_items: finalItems,
+      status: chosenResult.status || "completed",
       error_message: null,
+      meta: { ...(freshOrder.meta || {}), retryCount, timeoutWarning: false },
     });
-    return { ok: true, order: completed, product };
-  }
 
-  const retryCount = Number(order.meta?.retryCount || 0) + 1;
-  const retryPrefix = `${order.external_order_id}_r${retryCount}`.slice(0, 100);
-  const { chosenResult, chosenSupplier, partialResult, attemptErrors } = await executePurchaseAttempt({
-    product,
-    qty: neededQty,
-    supplierOrderPrefix: retryPrefix,
-    extra: order.meta || {},
+    if (notifyTelegram) await notifyOrderTelegram(savedOrder, product.name);
+    return { ok: savedOrder.status === "completed", order: savedOrder, product };
   });
+}
 
-  if (!chosenResult) {
-    const mergedItems = partialResult ? [...existingItems, ...partialResult.items] : existingItems;
-    const mergedCost = Number(order.cost_amount || 0) + Number(partialResult?.cost || 0);
-    const mergedCodes = [order.supplier_order_code, partialResult?.supplierOrderCode].filter(Boolean).join(", ");
-    const mergedSupplierType = [order.supplier_type, partialResult?.supplierType].filter(Boolean).join(" + ");
-    const errMsg = attemptErrors.length > 0
-      ? attemptErrors.join(" | ")
-      : "Không có nguồn hàng khả dụng hoặc đã hết tồn kho";
-
-    const updatedFail = await upsertOrder({
-      ...order,
-      supplier_id: mergedItems.length > 0 ? (order.supplier_id || "partial") : order.supplier_id,
-      supplier_type: mergedSupplierType || order.supplier_type,
-      supplier_order_code: mergedCodes,
-      cost_amount: mergedCost,
-      delivered_items: mergedItems,
-      status: "failed",
-      error_message: errMsg,
-      meta: { ...(order.meta || {}), retryCount },
-    });
-    if (notifyTelegram) await notifyOrderTelegram(updatedFail, product.name);
-    return { ok: false, order: updatedFail, error: errMsg };
+export async function recoverPartialToManual(externalOrderId) {
+  const order = await getOrderByExternalId(externalOrderId);
+  if (!order) return { ok: false, error: "Không tìm thấy đơn hàng" };
+  if (order.status !== "failed") {
+    return { ok: false, error: "Chỉ hỗ trợ thu hồi đơn failed còn giữ hàng dở" };
+  }
+  const items = Array.isArray(order.delivered_items) ? order.delivered_items : [];
+  if (items.length === 0) {
+    return { ok: false, error: "Đơn này không có dòng hàng mua dở nào để chuyển" };
+  }
+  const product = (order.product_id ? await getProductById(order.product_id) : null)
+    || (await getProductBySkuKey(order.sku_key));
+  if (!product) {
+    return { ok: false, error: "Không tìm thấy sản phẩm đích cho đơn hàng này" };
   }
 
-  const finalItems = [...existingItems, ...(chosenResult.items || [])];
-  const finalCost = Number(order.cost_amount || 0) + Number(chosenResult.cost || 0);
-  const finalCodes = [order.supplier_order_code, chosenResult.supplierOrderCode].filter(Boolean).join(", ");
-  const finalSupplierType = existingItems.length > 0 && order.supplier_type
-    ? `${order.supplier_type} + ${chosenSupplier.type}`
-    : chosenSupplier.type;
-
-  const savedOrder = await upsertOrder({
+  const res = await addManualStockItems(product.id, items, `recover_${order.external_order_id}`);
+  const updated = await upsertOrder({
     ...order,
-    supplier_id: existingItems.length > 0 ? "multi" : chosenSupplier.id,
-    supplier_type: finalSupplierType,
-    supplier_order_code: finalCodes,
-    cost_amount: finalCost,
-    delivered_items: finalItems,
-    status: chosenResult.status || "completed",
-    error_message: null,
-    meta: { ...(order.meta || {}), retryCount },
+    delivered_items: [],
+    error_message: `${order.error_message ? `${order.error_message} | ` : ""}Đã chuyển ${res.added} dòng mua dở vào Kho thủ công (${product.sku_key})`,
+    meta: { ...(order.meta || {}), recoveredToManual: res.added },
   });
-
-  if (notifyTelegram) await notifyOrderTelegram(savedOrder, product.name);
-  return { ok: savedOrder.status === "completed", order: savedOrder, product };
+  return { ok: true, added: res.added, order: updated, product };
 }
 
 export async function refreshPendingOrder(externalOrderId, { notifyTelegram = true } = {}) {

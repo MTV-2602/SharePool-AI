@@ -352,18 +352,99 @@ export default function ResellerPage() {
       ...(catItem?.name ? { productName: catItem.name } : {}),
       ...(catItem?.productType ? { productType: catItem.productType } : {}),
     };
-    setRulesAndSync([...prodForm.sourceRules, nextRule]);
+    const nextList = [...prodForm.sourceRules];
+    let insertAt = -1;
+    for (let i = nextList.length - 1; i >= 0; i -= 1) {
+      if (nextList[i]?.supplierId === sup.id) {
+        insertAt = i + 1;
+        break;
+      }
+    }
+    if (insertAt >= 0) nextList.splice(insertAt, 0, nextRule);
+    else nextList.push(nextRule);
+    setRulesAndSync(nextList);
     setPickerProdId("");
     setPickerManualId("");
   };
 
-  const moveRule = (index, delta) => {
-    const next = [...prodForm.sourceRules];
-    const target = index + delta;
-    if (target < 0 || target >= next.length) return;
-    const [item] = next.splice(index, 1);
-    next.splice(target, 0, item);
+  const getRuleGroupKey = (r) => {
+    const rt = String(r?.type || "").toLowerCase();
+    return rt === "manual" || r?.supplierId === "manual" ? "manual" : String(r?.supplierId || rt || "other");
+  };
+
+  const groupRulesByShop = (rules = []) => {
+    const map = new Map();
+    const groups = [];
+    rules.forEach((rule, index) => {
+      const key = getRuleGroupKey(rule);
+      if (!map.has(key)) {
+        const sup = key === "manual" ? null : suppliers.find((s) => s.id === key);
+        const grp = {
+          key,
+          isManual: key === "manual",
+          shopName: key === "manual" ? "Kho thủ công (SQLite)" : (sup?.name || rule?.supplierName || key),
+          items: [],
+        };
+        map.set(key, grp);
+        groups.push(grp);
+      }
+      map.get(key).items.push({ rule, index });
+    });
+    groups.sort((a, b) => (a.isManual ? -1 : b.isManual ? 1 : 0));
+    return groups;
+  };
+
+  const moveShopGroup = (groupKey, delta) => {
+    const groups = groupRulesByShop(prodForm.sourceRules);
+    const extGroups = groups.filter((g) => !g.isManual);
+    const manualGroups = groups.filter((g) => g.isManual);
+    const idx = extGroups.findIndex((g) => g.key === groupKey);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= extGroups.length) return;
+    const [moved] = extGroups.splice(idx, 1);
+    extGroups.splice(target, 0, moved);
+    const flattened = [...manualGroups, ...extGroups].flatMap((g) => g.items.map((it) => it.rule));
+    setRulesAndSync(flattened);
+  };
+
+  const toggleShopGroupEnabled = (groupKey) => {
+    const groups = groupRulesByShop(prodForm.sourceRules);
+    const targetGrp = groups.find((g) => g.key === groupKey);
+    if (!targetGrp) return;
+    const allDisabled = targetGrp.items.every(({ rule }) => rule?.disabled === true || rule?.enabled === false);
+    const next = prodForm.sourceRules.map((r) => {
+      if (getRuleGroupKey(r) !== groupKey) return r;
+      const copy = { ...r };
+      delete copy.enabled;
+      if (allDisabled) delete copy.disabled;
+      else copy.disabled = true;
+      return copy;
+    });
     setRulesAndSync(next);
+  };
+
+  const handleToggleCardShopGroup = async (product, groupKey) => {
+    const existing = Array.isArray(product.source_priority) ? product.source_priority : [];
+    const matching = existing.filter((r) => getRuleGroupKey(r) === groupKey);
+    if (matching.length === 0) return;
+    const allDisabled = matching.every((r) => r?.disabled === true || r?.enabled === false);
+    const nextRules = existing.map((r) => {
+      if (getRuleGroupKey(r) !== groupKey) return r;
+      const copy = { ...r };
+      delete copy.enabled;
+      if (allDisabled) delete copy.disabled;
+      else copy.disabled = true;
+      return copy;
+    });
+    const res = await fetch("/api/reseller/products", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: product.id, source_priority: nextRules }),
+    });
+    if (res.ok) {
+      setStatusMsg(`${allDisabled ? "Đã bật lại" : "Đã tạm tắt"} shop nguồn trong "${product.name}".`);
+      await loadAll();
+    }
   };
 
   const removeRule = (index) => {
@@ -771,9 +852,9 @@ export default function ResellerPage() {
                           Kho tay: <b>{Number(p.manual_stock || 0).toLocaleString("vi-VN")}</b> · Nguồn: <b>{ruleList.length}</b>
                           {" · "}
                           {p.routing_mode === "cheapest" ? (
-                            <span className="text-emerald-400 font-medium">Ưu tiên giá rẻ nhất (Kho tay #1)</span>
+                            <span className="text-emerald-400 font-medium">Giá rẻ nhất mọi Shop (Kho tay #1)</span>
                           ) : (
-                            <span>Theo thứ tự #1 → #N</span>
+                            <span>Theo thứ tự Shop (cùng shop lấy rẻ nhất)</span>
                           )}
                           {Number(p.max_import_price || 0) > 0 && (
                             <span className="text-amber-400"> · Giá trần: ≤ {Number(p.max_import_price).toLocaleString("vi-VN")}đ</span>
@@ -824,40 +905,49 @@ export default function ResellerPage() {
                       </div>
                     </div>
 
-                    {ruleList.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 text-[11px]">
-                        {ruleList.map((r, rIdx) => {
-                          const info = describeRule(r);
-                          const ruleCap = Number(r?.maxPrice || 0);
-                          return (
-                            <span
-                              key={`${p.id}_rule_${rIdx}`}
-                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-border bg-sidebar/60 ${
-                                info.disabled ? "opacity-55 border-dashed" : ""
-                              }`}
-                            >
-                              <b>#{rIdx + 1}</b>
-                              <span className={info.disabled ? "line-through" : ""}>{info.title}</span>
-                              {ruleCap > 0 && (
-                                <span className="text-amber-400">(≤ {ruleCap.toLocaleString("vi-VN")}đ)</span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleToggleCardRule(p, rIdx)}
-                                title={info.disabled ? "Bật lại nguồn này" : "Tạm tắt nguồn này mà không xóa"}
-                                className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium border ${
-                                  info.disabled
-                                    ? "border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
-                                    : "border-green-500/30 text-green-400 hover:bg-green-500/10"
+                    {ruleList.length > 0 && (() => {
+                      const shopGroups = groupRulesByShop(ruleList);
+                      let shopBadgeNo = 0;
+                      return (
+                        <div className="flex flex-wrap gap-1.5 text-[11px]">
+                          {shopGroups.map((grp) => {
+                            const allDisabled = grp.items.every(({ rule }) => rule?.disabled === true || rule?.enabled === false);
+                            const labelPrefix = grp.isManual ? "Thủ công" : `Shop #${++shopBadgeNo}`;
+                            const activeCount = grp.items.filter(({ rule }) => !(rule?.disabled === true || rule?.enabled === false)).length;
+                            const caps = grp.items.map(({ rule }) => Number(rule?.maxPrice || 0)).filter((v) => v > 0);
+                            return (
+                              <span
+                                key={`${p.id}_grp_${grp.key}`}
+                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-border bg-sidebar/60 ${
+                                  allDisabled ? "opacity-55 border-dashed" : ""
                                 }`}
                               >
-                                {info.disabled ? "Đang tắt · Bật" : "Bật"}
-                              </button>
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
+                                <b>{labelPrefix}</b>
+                                <span className={allDisabled ? "line-through" : ""}>
+                                  {grp.isManual ? "Kho thủ công" : grp.shopName}
+                                  {!grp.isManual && grp.items.length > 1 ? ` (${activeCount}/${grp.items.length} mã · rẻ nhất trước)` : ""}
+                                </span>
+                                {caps.length > 0 && (
+                                  <span className="text-amber-400">(≤ {Math.min(...caps).toLocaleString("vi-VN")}đ)</span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleCardShopGroup(p, grp.key)}
+                                  title={allDisabled ? "Bật lại shop này" : "Tạm tắt cả shop này mà không xóa"}
+                                  className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium border ${
+                                    allDisabled
+                                      ? "border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+                                      : "border-green-500/30 text-green-400 hover:bg-green-500/10"
+                                  }`}
+                                >
+                                  {allDisabled ? "Đang tắt · Bật" : "Bật"}
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
 
                     {check && (
                       <div className="text-xs p-2 rounded bg-sidebar/60 border border-border space-y-1">
@@ -1553,43 +1643,79 @@ export default function ResellerPage() {
                       </Button>
                     )}
                     {o.status === "failed" && (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={retryingOrderId === o.external_order_id}
-                        onClick={async () => {
-                          setRetryingOrderId(o.external_order_id);
-                          setStatusMsg("");
-                          try {
-                            const res = await fetch("/api/reseller/orders", {
-                              method: "POST",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ action: "retry", external_order_id: o.external_order_id }),
-                            });
-                            const data = await res.json();
-                            if (res.ok && data.ok) {
-                              setStatusMsg(`✅ Đã làm lại đơn "${o.external_order_id}" thành công!`);
-                            } else {
-                              setStatusMsg(`❌ Làm lại đơn "${o.external_order_id}" thất bại: ${data.error || "Không đủ hàng/lỗi nguồn"}`);
+                      <>
+                        {items.length > 0 && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={retryingOrderId === o.external_order_id}
+                            onClick={async () => {
+                              setRetryingOrderId(o.external_order_id);
+                              setStatusMsg("");
+                              try {
+                                const res = await fetch("/api/reseller/orders", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ action: "recover_to_manual", external_order_id: o.external_order_id }),
+                                });
+                                const data = await res.json();
+                                if (res.ok && data.ok) {
+                                  setStatusMsg(`✅ Đã chuyển ${data.added} dòng mua dở vào Kho thủ công của "${data.product?.sku_key}"!`);
+                                } else {
+                                  setStatusMsg(`❌ Lỗi thu hồi: ${data.error || "failed"}`);
+                                }
+                                await loadAll();
+                              } finally {
+                                setRetryingOrderId("");
+                              }
+                            }}
+                          >
+                            Lưu vào Kho tay
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          disabled={retryingOrderId === o.external_order_id}
+                          onClick={async () => {
+                            setRetryingOrderId(o.external_order_id);
+                            setStatusMsg("");
+                            try {
+                              const res = await fetch("/api/reseller/orders", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ action: "retry", external_order_id: o.external_order_id }),
+                              });
+                              const data = await res.json();
+                              if (res.ok && data.ok) {
+                                setStatusMsg(`✅ Đã làm lại đơn "${o.external_order_id}" thành công!`);
+                              } else {
+                                setStatusMsg(`❌ Làm lại đơn "${o.external_order_id}" thất bại: ${data.error || "Không đủ hàng/lỗi nguồn"}`);
+                              }
+                              await loadAll();
+                            } finally {
+                              setRetryingOrderId("");
                             }
-                            await loadAll();
-                          } finally {
-                            setRetryingOrderId("");
-                          }
-                        }}
-                      >
-                        {retryingOrderId === o.external_order_id
-                          ? "Đang làm lại..."
-                          : items.length > 0 && items.length < o.quantity
-                            ? `Làm lại (thiếu ${o.quantity - items.length})`
-                            : "Làm lại đơn"}
-                      </Button>
+                          }}
+                        >
+                          {retryingOrderId === o.external_order_id
+                            ? "Đang xử lý..."
+                            : items.length > 0 && items.length < o.quantity
+                              ? `Làm lại (thiếu ${o.quantity - items.length})`
+                              : "Làm lại đơn"}
+                        </Button>
+                      </>
                     )}
                   </div>
                 </div>
+                {o.meta?.timeoutWarning && o.status === "failed" && (
+                  <p className="text-[11px] text-red-400 font-medium">
+                    ⚠️ Lỗi Timeout mạng: Hãy vào tab &quot;Shop lấy hàng&quot; → bấm &quot;Đơn nguồn&quot; kiểm tra shop đã trừ tiền chưa trước khi bấm &quot;Làm lại&quot;!
+                  </p>
+                )}
                 {o.status === "failed" && items.length > 0 && (
                   <p className="text-[11px] text-amber-400">
-                    ⚠️ Đã mua được trước {items.length}/{o.quantity} dòng và đã giữ lại — bấm &quot;Làm lại&quot; sẽ chỉ mua nốt {Math.max(1, o.quantity - items.length)} dòng còn thiếu.
+                    ⚠️ Đã mua được trước {items.length}/{o.quantity} dòng và đang giữ lại — bấm &quot;Làm lại&quot; chỉ mua nốt {Math.max(1, o.quantity - items.length)} dòng thiếu, hoặc bấm &quot;Lưu vào Kho tay&quot; để bán lại cho khách sau.
                   </p>
                 )}
                 {items.length > 0 && (
@@ -1644,8 +1770,8 @@ export default function ResellerPage() {
                 onChange={(e) => setProdForm({ ...prodForm, routing_mode: e.target.value })}
                 className="w-full rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs"
               >
-                <option value="priority">Theo thứ tự ưu tiên (#1 → #2 → #3)</option>
-                <option value="cheapest">Ưu tiên giá rẻ nhất (luôn lấy Kho thủ công trước)</option>
+                <option value="priority">Theo thứ tự Shop (#1 → #2, trong cùng shop lấy rẻ nhất)</option>
+                <option value="cheapest">Giá rẻ nhất mọi Shop (luôn lấy Kho thủ công trước)</option>
               </select>
             </div>
             <Input
@@ -1674,56 +1800,118 @@ export default function ResellerPage() {
 
             {!showJsonEditor ? (
               <>
-                <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                <div className="space-y-2 max-h-64 overflow-y-auto">
                   {prodForm.sourceRules.length === 0 && (
                     <p className="text-xs text-amber-500">Chưa có nguồn nào. Hãy chọn thêm ở bên dưới.</p>
                   )}
-                  {prodForm.sourceRules.map((rule, idx) => {
-                    const info = describeRule(rule);
-                    const isManualRule = String(rule?.type || "").toLowerCase() === "manual" || rule?.supplierId === "manual";
-                    return (
-                      <div
-                        key={`${rule.supplierId || rule.type}_${rule.productId || idx}_${idx}`}
-                        className={`flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-border bg-bg-secondary text-xs ${
-                          info.disabled ? "opacity-60 border-dashed" : ""
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <Badge variant={info.disabled ? "warning" : idx === 0 ? "success" : "default"}>
-                              {isManualRule ? "Thủ công" : `#${idx + 1}`}
-                            </Badge>
-                            <span className={`font-medium truncate ${info.disabled ? "line-through" : ""}`}>{info.title}</span>
+                  {(() => {
+                    const groups = groupRulesByShop(prodForm.sourceRules);
+                    const extCount = groups.filter((g) => !g.isManual).length;
+                    let extIdx = 0;
+                    return groups.map((grp) => {
+                      const myExtIdx = grp.isManual ? -1 : extIdx++;
+                      const allGrpDisabled = grp.items.every(({ rule }) => rule?.disabled === true || rule?.enabled === false);
+                      return (
+                        <div
+                          key={`grp_${grp.key}`}
+                          className={`rounded-lg border border-border bg-bg-secondary p-2.5 space-y-2 ${
+                            allGrpDisabled ? "opacity-65 border-dashed" : ""
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <Badge variant={allGrpDisabled ? "warning" : grp.isManual || myExtIdx === 0 ? "success" : "default"}>
+                                {grp.isManual ? "Thủ công (#1)" : `Shop #${myExtIdx + 1}`}
+                              </Badge>
+                              <span className="font-semibold">{grp.shopName}</span>
+                              {!grp.isManual && grp.items.length > 1 && (
+                                <span className="text-[11px] text-emerald-400">
+                                  · {grp.items.length} mã (tự ưu tiên rẻ nhất trong shop)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={allGrpDisabled ? "primary" : "secondary"}
+                                onClick={() => toggleShopGroupEnabled(grp.key)}
+                              >
+                                {allGrpDisabled ? "Bật shop" : "Tắt shop"}
+                              </Button>
+                              {!grp.isManual && (
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={myExtIdx === 0}
+                                    onClick={() => moveShopGroup(grp.key, -1)}
+                                    title="Đưa cả Shop này lên ưu tiên cao hơn"
+                                  >
+                                    ↑
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={myExtIdx === extCount - 1}
+                                    onClick={() => moveShopGroup(grp.key, 1)}
+                                    title="Đưa cả Shop này xuống ưu tiên thấp hơn"
+                                  >
+                                    ↓
+                                  </Button>
+                                </>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-text-muted truncate pl-7">{info.sub}</div>
+
+                          <div className="space-y-1.5 pl-2 border-l-2 border-border/60">
+                            {grp.items.map(({ rule, index }) => {
+                              const info = describeRule(rule);
+                              return (
+                                <div
+                                  key={`${grp.key}_${rule.productId || index}_${index}`}
+                                  className={`flex flex-wrap items-center justify-between gap-2 p-1.5 rounded border border-border/60 bg-sidebar/50 text-xs ${
+                                    info.disabled ? "opacity-55 border-dashed" : ""
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className={`font-medium truncate ${info.disabled ? "line-through" : ""}`}>
+                                      {info.title}
+                                    </div>
+                                    <div className="text-[11px] text-text-muted truncate">{info.sub}</div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {!grp.isManual && (
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={rule.maxPrice || ""}
+                                        onChange={(e) => updateRuleMaxPrice(index, e.target.value)}
+                                        placeholder="Trần (theo SP)"
+                                        title="Giá nhập tối đa riêng cho mã này (VND). Để trống sẽ dùng Giá trần chung của SP."
+                                        className="w-28 rounded border border-border bg-bg-secondary px-2 py-1 text-[11px]"
+                                      />
+                                    )}
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant={info.disabled ? "primary" : "ghost"}
+                                      onClick={() => toggleRuleEnabled(index)}
+                                    >
+                                      {info.disabled ? "Bật" : "Tắt"}
+                                    </Button>
+                                    <Button type="button" size="sm" variant="ghost" onClick={() => removeRule(index)}>✕</Button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {!isManualRule && (
-                            <input
-                              type="number"
-                              min="0"
-                              value={rule.maxPrice || ""}
-                              onChange={(e) => updateRuleMaxPrice(idx, e.target.value)}
-                              placeholder="Trần (theo SP)"
-                              title="Giá nhập tối đa riêng cho nguồn này (VND). Để trống sẽ dùng Giá trần chung của SP."
-                              className="w-28 rounded border border-border bg-sidebar px-2 py-1 text-[11px]"
-                            />
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant={info.disabled ? "primary" : "secondary"}
-                            onClick={() => toggleRuleEnabled(idx)}
-                          >
-                            {info.disabled ? "Bật" : "Tắt"}
-                          </Button>
-                          <Button type="button" size="sm" variant="ghost" disabled={idx === 0} onClick={() => moveRule(idx, -1)}>↑</Button>
-                          <Button type="button" size="sm" variant="ghost" disabled={idx === prodForm.sourceRules.length - 1} onClick={() => moveRule(idx, 1)}>↓</Button>
-                          <Button type="button" size="sm" variant="ghost" onClick={() => removeRule(idx)}>✕</Button>
-                        </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    });
+                  })()}
                 </div>
 
                 <div className="border-t border-border/60 pt-3 space-y-2">
