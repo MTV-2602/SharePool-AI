@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { listOrders } from "@/lib/reseller/db";
-import { fulfillOrder, refreshPendingOrder } from "@/lib/reseller/service";
+import { fulfillOrder, refreshPendingOrder, retryOrder } from "@/lib/reseller/service";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +22,10 @@ export async function POST(request) {
     if (body?.action === "refresh" && body?.external_order_id) {
       const res = await refreshPendingOrder(body.external_order_id, { notifyTelegram: true });
       return NextResponse.json(res, { status: res.ok ? 200 : 400 });
+    }
+    if (body?.action === "retry" && body?.external_order_id) {
+      const res = await retryOrder(body.external_order_id, { notifyTelegram: true });
+      return NextResponse.json(res, { status: res.ok ? 200 : 409 });
     }
     if (!body?.sku_key) {
       return NextResponse.json({ error: "Missing sku_key" }, { status: 400 });

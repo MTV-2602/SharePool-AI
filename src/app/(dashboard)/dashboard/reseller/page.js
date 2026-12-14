@@ -98,8 +98,9 @@ export default function ResellerPage() {
   const [onlyInStockAll, setOnlyInStockAll] = useState(true);
   const [quickAttachTarget, setQuickAttachTarget] = useState("");
 
-  // Orders compact expand state
+  // Orders compact expand & retry state
   const [expandedOrders, setExpandedOrders] = useState({});
+  const [retryingOrderId, setRetryingOrderId] = useState("");
   // Optional DataMMO balance pill
   const [datammoProfile, setDatammoProfile] = useState(null);
 
@@ -883,7 +884,7 @@ export default function ResellerPage() {
                               {b.cappedByBalance && !b.overMaxPrice && (
                                 <span className="text-amber-500">
                                   {" "}
-                                  (shop còn {b.rawStock}, ví {Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
+                                  (shop còn {b.rawStock}, ví {b.sharedWalletDepleted ? "còn lại " : ""}{Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
                                 </span>
                               )}
                               {b.error && !b.overMaxPrice && !b.disabled ? <span className="text-red-500"> ({b.error})</span> : ""}
@@ -1551,8 +1552,46 @@ export default function ResellerPage() {
                         Tra cứu lại
                       </Button>
                     )}
+                    {o.status === "failed" && (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={retryingOrderId === o.external_order_id}
+                        onClick={async () => {
+                          setRetryingOrderId(o.external_order_id);
+                          setStatusMsg("");
+                          try {
+                            const res = await fetch("/api/reseller/orders", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ action: "retry", external_order_id: o.external_order_id }),
+                            });
+                            const data = await res.json();
+                            if (res.ok && data.ok) {
+                              setStatusMsg(`✅ Đã làm lại đơn "${o.external_order_id}" thành công!`);
+                            } else {
+                              setStatusMsg(`❌ Làm lại đơn "${o.external_order_id}" thất bại: ${data.error || "Không đủ hàng/lỗi nguồn"}`);
+                            }
+                            await loadAll();
+                          } finally {
+                            setRetryingOrderId("");
+                          }
+                        }}
+                      >
+                        {retryingOrderId === o.external_order_id
+                          ? "Đang làm lại..."
+                          : items.length > 0 && items.length < o.quantity
+                            ? `Làm lại (thiếu ${o.quantity - items.length})`
+                            : "Làm lại đơn"}
+                      </Button>
+                    )}
                   </div>
                 </div>
+                {o.status === "failed" && items.length > 0 && (
+                  <p className="text-[11px] text-amber-400">
+                    ⚠️ Đã mua được trước {items.length}/{o.quantity} dòng và đã giữ lại — bấm &quot;Làm lại&quot; sẽ chỉ mua nốt {Math.max(1, o.quantity - items.length)} dòng còn thiếu.
+                  </p>
+                )}
                 {items.length > 0 && (
                   <pre className="bg-sidebar/60 p-2 rounded overflow-x-auto max-h-64 overflow-y-auto text-[11px]">
                     {isExpanded ? items.join("\n") : `${previewText}${items.length > 2 ? `\n... (+${items.length - 2} dòng nữa — bấm "Xem hết" để mở)` : ""}`}
