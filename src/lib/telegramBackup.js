@@ -19,7 +19,7 @@ function getTelegramConfig() {
 
 export function isUserAllowed(userId) {
   const { chatIds } = getTelegramConfig();
-  if (!chatIds || chatIds.length === 0) return true;
+  if (!chatIds || chatIds.length === 0) return false;
   return chatIds.includes(String(userId));
 }
 

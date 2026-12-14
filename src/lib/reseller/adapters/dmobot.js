@@ -159,11 +159,11 @@ export const dmobotAdapter = {
     return value;
   },
 
-  async getProductOffer(supplier, rule) {
+  async getProductOffer(supplier, rule, _product = null, { forceRefresh = false } = {}) {
     if (!rule?.productId) return { ok: false, stock: 0, price: 0, currency: "VND" };
     const cKey = `${supplierCacheKey(supplier)}:${rule.productId}`;
     const cached = stockItemCache.get(cKey);
-    if (cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+    if (!forceRefresh && cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
       return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
     }
     const base = normalizeBaseUrl(supplier);
@@ -173,7 +173,7 @@ export const dmobotAdapter = {
     );
     if (status === 429) {
       rateLimitUntil.set(supplierCacheKey(supplier), Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
-      if (cached) return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
+      if (!forceRefresh && cached) return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
     }
     if (ok && data) {
       const target = data?.product || data?.data || data;
@@ -189,7 +189,7 @@ export const dmobotAdapter = {
         return { ok: true, stock: entry.stock, price: entry.price, currency: entry.currency };
       }
     }
-    const list = await this.listProducts(supplier);
+    const list = await this.listProducts(supplier, { forceRefresh });
     if (!list.ok) return { ok: false, stock: 0, price: 0, currency: "VND", error: list.error };
     const found = list.products?.find((p) => p.id === rule.productId);
     if (!found) return { ok: false, stock: 0, price: 0, currency: "VND", error: "Không thấy SP trên Dmobot" };
@@ -203,8 +203,8 @@ export const dmobotAdapter = {
     return { ok: true, stock: entry.stock, price: entry.price, currency: entry.currency };
   },
 
-  async getStockCount(supplier, rule) {
-    const offer = await this.getProductOffer(supplier, rule);
+  async getStockCount(supplier, rule, product = null, opts = {}) {
+    const offer = await this.getProductOffer(supplier, rule, product, opts);
     return offer.stock;
   },
 

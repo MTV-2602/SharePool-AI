@@ -100,6 +100,14 @@ export async function POST(request) {
       return NextResponse.json({ ok: false, error: 'TELEGRAM_BOT_TOKEN not configured' });
     }
 
+    const expectedWebhookSecret = String(process.env.TELEGRAM_WEBHOOK_SECRET || settings?.TELEGRAM_WEBHOOK_SECRET || '').trim();
+    if (expectedWebhookSecret) {
+      const providedSecret = request.headers.get('x-telegram-bot-api-secret-token') || '';
+      if (providedSecret !== expectedWebhookSecret) {
+        return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+      }
+    }
+
     const sendTelegramMessage = async (chatId, text, extraOptions = {}) => {
       try {
         const payload = {

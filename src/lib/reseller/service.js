@@ -104,6 +104,35 @@ function isAmbiguousTimeoutError(errMsg) {
   return /timeout|timed out|etimedout|econnreset|fetch failed|abort|502|504/i.test(String(errMsg || ""));
 }
 
+async function settlePendingPurchase(supplier, adapter, purchaseRes, { delaysMs = [1800, 2200] } = {}) {
+  if (!purchaseRes?.ok || purchaseRes.status !== "pending" || !purchaseRes.supplierOrderCode || !adapter?.lookupOrder) {
+    return purchaseRes;
+  }
+  for (const ms of delaysMs) {
+    await new Promise((r) => setTimeout(r, ms));
+    try {
+      const lookup = await adapter.lookupOrder(supplier, purchaseRes.supplierOrderCode);
+      if (lookup?.ok) {
+        const items = Array.isArray(lookup.items) ? lookup.items : [];
+        const st = String(lookup.status || "").toLowerCase();
+        if (items.length > 0 || st === "completed") {
+          return { ...purchaseRes, status: "completed", items };
+        }
+        if (/fail|cancel|refund|error/i.test(st)) {
+          return {
+            ok: false,
+            status: "failed",
+            items: [],
+            supplierOrderCode: purchaseRes.supplierOrderCode,
+            error: `Đơn nguồn bị hủy/lỗi (${lookup.status})`,
+          };
+        }
+      }
+    } catch {}
+  }
+  return purchaseRes;
+}
+
 function isRuleDisabled(rule) {
   return rule?.disabled === true || rule?.enabled === false;
 }
@@ -220,7 +249,7 @@ async function resolveRuleTarget(rule, suppliersMap) {
   return { supplier, adapter };
 }
 
-export async function checkProductStock(skuKeyOrProduct) {
+export async function checkProductStock(skuKeyOrProduct, { forceRefresh = false } = {}) {
   const product = typeof skuKeyOrProduct === "string"
     ? await getProductBySkuKey(skuKeyOrProduct)
     : skuKeyOrProduct;
@@ -280,7 +309,7 @@ export async function checkProductStock(skuKeyOrProduct) {
   const balanceEntries = await Promise.all(
     Array.from(uniqueExternalSuppliers.entries()).map(async ([id, { supplier, adapter }]) => {
       try {
-        const bal = await adapter.getBalance(supplier);
+        const bal = await adapter.getBalance(supplier, { forceRefresh });
         return [id, bal];
       } catch (err) {
         return [id, { ok: false, error: err.message }];
@@ -294,8 +323,8 @@ export async function checkProductStock(skuKeyOrProduct) {
       const maxPrice = getRuleMaxPrice(rule, product);
       try {
         const offer = adapter.getProductOffer
-          ? await adapter.getProductOffer(supplier, rule, product)
-          : { ok: true, stock: await adapter.getStockCount(supplier, rule, product), price: 0, currency: "" };
+          ? await adapter.getProductOffer(supplier, rule, product, { forceRefresh })
+          : { ok: true, stock: await adapter.getStockCount(supplier, rule, product, { forceRefresh }), price: 0, currency: "" };
         const rawStock = Math.max(0, Number(offer?.stock) || 0);
         const unitPrice = Number(offer?.price || 0);
         const priceCurrency = String(offer?.currency || "").toUpperCase();
@@ -485,7 +514,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
       await Promise.all(
         Array.from(uniqueSups.entries()).map(async ([id, t]) => {
           try {
-            return [id, await t.adapter.getBalance(t.supplier)];
+            return [id, await t.adapter.getBalance(t.supplier, { forceRefresh: true })];
           } catch (err) {
             return [id, { ok: false, error: err.message }];
           }
@@ -500,7 +529,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
           return { ...t, supplierId: t.supplier.id, type: t.supplier.type, idx, unitPrice: 0 };
         }
         try {
-          const offer = await t.adapter.getProductOffer(t.supplier, t.rule, product);
+          const offer = await t.adapter.getProductOffer(t.supplier, t.rule, product, { forceRefresh: true });
           const unitPrice = Number(offer?.price || 0);
           const rawStock = Math.max(0, Number(offer?.stock) || 0);
           if (!offer?.ok) {
@@ -555,12 +584,13 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
 
     for (const { rule, supplier, adapter } of eligible) {
       try {
-        const res = await adapter.purchase(supplier, rule, {
+        const rawRes = await adapter.purchase(supplier, rule, {
           product,
           quantity: qty,
           orderId: supplierOrderPrefix,
           extra,
         });
+        const res = await settlePendingPurchase(supplier, adapter, rawRes);
         if (res.ok) {
           chosenResult = res;
           chosenSupplier = supplier;
@@ -578,7 +608,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
 
   // Fallback for qty > 1: combine partial stocks across multiple account-type sources when total >= qty
   if (!chosenResult && qty > 1) {
-    const stockCheck = await checkProductStock(product);
+    const stockCheck = await checkProductStock(product, { forceRefresh: true });
     const splittable = (stockCheck.breakdown || []).filter((b) => {
       const pt = String(b.rule?.productType || "").toLowerCase();
       return !b.disabled && !b.overMaxPrice && b.stock > 0 && pt !== "slot" && pt !== "upgrade_account";
@@ -609,12 +639,13 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
         splitIdx += 1;
         const subOrderId = `${supplierOrderPrefix}_p${splitIdx}`.slice(0, 120);
         try {
-          const res = await target.adapter.purchase(target.supplier, entry.rule, {
+          const rawRes = await target.adapter.purchase(target.supplier, entry.rule, {
             product,
             quantity: take,
             orderId: subOrderId,
             extra,
           });
+          const res = await settlePendingPurchase(target.supplier, target.adapter, rawRes);
           if (res.ok && res.status === "completed") {
             const got = Array.isArray(res.items) ? res.items : [];
             combinedItems.push(...got);
@@ -622,6 +653,9 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
             usedSuppliers.push(`${target.supplier.name}(x${take})`);
             totalCost += Number(res.cost || 0);
             remaining -= take;
+          } else if (res.ok && res.status === "pending") {
+            if (res.supplierOrderCode) orderCodes.push(`${target.supplier.name}:${res.supplierOrderCode}`);
+            attemptErrors.push(`${target.supplier.name}(gộp): Đơn đang pending (${res.supplierOrderCode || "-"})`);
           } else {
             const errText = res.error || res.status || "failed";
             if (isAmbiguousTimeoutError(errText)) timeoutWarning = true;

@@ -175,12 +175,12 @@ export const tuansieureAdapter = {
     return value;
   },
 
-  async getProductOffer(supplier, rule) {
+  async getProductOffer(supplier, rule, _product = null, { forceRefresh = false } = {}) {
     if (!rule?.productId) return { ok: false, stock: 0, price: 0, currency: "VND" };
     const cKey = cacheKey(supplier);
     const itemKey = `${cKey}:${rule.productId}`;
     const cached = offerCache.get(itemKey);
-    if (cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+    if (!forceRefresh && cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
       return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
     }
 
@@ -191,7 +191,7 @@ export const tuansieureAdapter = {
     );
     if (status === 429) {
       rateLimitUntil.set(cKey, Date.now() + Math.max(retryAfterSec || 10, 5) * 1000);
-      if (cached) return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
+      if (!forceRefresh && cached) return { ok: true, stock: cached.stock, price: cached.price, currency: cached.currency };
     }
     if (ok && data?.success !== false) {
       const target = data?.data?.product || data?.data || data?.product || data;
@@ -208,7 +208,7 @@ export const tuansieureAdapter = {
       }
     }
 
-    const list = await this.listProducts(supplier);
+    const list = await this.listProducts(supplier, { forceRefresh });
     if (!list.ok) return { ok: false, stock: 0, price: 0, currency: "VND", error: list.error };
     const found = list.products.find((p) => p.id === rule.productId);
     if (!found) return { ok: false, stock: 0, price: 0, currency: "VND", error: "Không thấy SP trên TuanSieuRe" };
@@ -222,8 +222,8 @@ export const tuansieureAdapter = {
     return { ok: true, stock: entry.stock, price: entry.price, currency: entry.currency };
   },
 
-  async getStockCount(supplier, rule) {
-    const offer = await this.getProductOffer(supplier, rule);
+  async getStockCount(supplier, rule, product = null, opts = {}) {
+    const offer = await this.getProductOffer(supplier, rule, product, opts);
     return offer.stock;
   },
 

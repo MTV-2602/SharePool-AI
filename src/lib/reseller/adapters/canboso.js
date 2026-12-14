@@ -132,9 +132,9 @@ export const canbosoAdapter = {
     return value;
   },
 
-  async getProductOffer(supplier, rule) {
+  async getProductOffer(supplier, rule, _product = null, { forceRefresh = false } = {}) {
     if (!rule?.productId) return { ok: false, stock: 0, price: 0, currency: "VND" };
-    const list = await this.listProducts(supplier);
+    const list = await this.listProducts(supplier, { forceRefresh });
     if (!list.ok) return { ok: false, stock: 0, price: 0, currency: "VND", error: list.error };
     const match = list.products.find((p) => p.id === rule.productId);
     if (!match) return { ok: false, stock: 0, price: 0, currency: "VND", error: "Không thấy SP trên Canboso" };
@@ -149,8 +149,8 @@ export const canbosoAdapter = {
     };
   },
 
-  async getStockCount(supplier, rule) {
-    const offer = await this.getProductOffer(supplier, rule);
+  async getStockCount(supplier, rule, product = null, opts = {}) {
+    const offer = await this.getProductOffer(supplier, rule, product, opts);
     return offer.stock;
   },
 

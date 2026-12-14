@@ -34,7 +34,6 @@ const PUBLIC_API_PATHS = [
   "/api/settings/require-login",
   "/api/oauth/antigravity/import",
   "/api/telegram/webhook",
-  "/api/telegram/setup",
   "/api/client-keys/check",
   "/api/client-keys/download-tool",
   "/api/reseller/input",
