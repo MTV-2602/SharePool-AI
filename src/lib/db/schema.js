@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -222,6 +222,8 @@ export const TABLES = {
       datammo_product_id: "TEXT",
       datammo_variant_id: "TEXT",
       response_format: "TEXT DEFAULT 'taphoammo'",
+      routing_mode: "TEXT DEFAULT 'priority'",
+      max_import_price: "REAL DEFAULT 0",
       active: "INTEGER DEFAULT 1",
       created_at: "TEXT NOT NULL",
       updated_at: "TEXT NOT NULL",

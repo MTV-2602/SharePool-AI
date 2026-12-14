@@ -41,6 +41,10 @@ function hydrateSupplier(row, includeSecrets = false) {
   };
 }
 
+function normalizeRoutingMode(value) {
+  return String(value || "").toLowerCase() === "cheapest" ? "cheapest" : "priority";
+}
+
 function hydrateProduct(row) {
   if (!row) return null;
   return {
@@ -53,6 +57,8 @@ function hydrateProduct(row) {
     datammo_product_id: row.datammo_product_id || "",
     datammo_variant_id: row.datammo_variant_id || "",
     response_format: row.response_format || "taphoammo",
+    routing_mode: normalizeRoutingMode(row.routing_mode),
+    max_import_price: Math.max(0, Number(row.max_import_price || 0)),
     active: row.active === 1 || row.active === true,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -196,6 +202,8 @@ export async function createProduct({
   datammo_product_id = "",
   datammo_variant_id = "",
   response_format = "taphoammo",
+  routing_mode = "priority",
+  max_import_price = 0,
   active = true,
 }) {
   const db = await getAdapter();
@@ -203,8 +211,8 @@ export async function createProduct({
   const ts = nowIso();
   const cleanSku = String(sku_key || `key_${crypto.randomBytes(6).toString("hex")}`).trim();
   db.run(
-    `INSERT INTO reseller_products (id, sku_key, name, category, selling_price, source_priority, datammo_product_id, datammo_variant_id, response_format, active, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO reseller_products (id, sku_key, name, category, selling_price, source_priority, datammo_product_id, datammo_variant_id, response_format, routing_mode, max_import_price, active, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       cleanSku,
@@ -215,6 +223,8 @@ export async function createProduct({
       String(datammo_product_id || "").trim(),
       String(datammo_variant_id || "").trim(),
       response_format || "taphoammo",
+      normalizeRoutingMode(routing_mode),
+      Math.max(0, Number(max_import_price || 0)),
       active ? 1 : 0,
       ts,
       ts,
@@ -230,7 +240,7 @@ export async function updateProduct(id, updates = {}) {
   const ts = nowIso();
   db.run(
     `UPDATE reseller_products
-     SET sku_key = ?, name = ?, category = ?, selling_price = ?, source_priority = ?, datammo_product_id = ?, datammo_variant_id = ?, response_format = ?, active = ?, updated_at = ?
+     SET sku_key = ?, name = ?, category = ?, selling_price = ?, source_priority = ?, datammo_product_id = ?, datammo_variant_id = ?, response_format = ?, routing_mode = ?, max_import_price = ?, active = ?, updated_at = ?
      WHERE id = ?`,
     [
       updates.sku_key !== undefined ? String(updates.sku_key).trim() : existing.sku_key,
@@ -241,6 +251,8 @@ export async function updateProduct(id, updates = {}) {
       updates.datammo_product_id !== undefined ? String(updates.datammo_product_id).trim() : existing.datammo_product_id,
       updates.datammo_variant_id !== undefined ? String(updates.datammo_variant_id).trim() : existing.datammo_variant_id,
       updates.response_format !== undefined ? updates.response_format : existing.response_format,
+      updates.routing_mode !== undefined ? normalizeRoutingMode(updates.routing_mode) : normalizeRoutingMode(existing.routing_mode),
+      updates.max_import_price !== undefined ? Math.max(0, Number(updates.max_import_price || 0)) : Math.max(0, Number(existing.max_import_price || 0)),
       updates.active !== undefined ? (updates.active ? 1 : 0) : existing.active,
       ts,
       id,

@@ -21,6 +21,8 @@ const EMPTY_PROD_FORM = {
   sku_key: "",
   category: "",
   selling_price: 0,
+  routing_mode: "priority",
+  max_import_price: "",
   datammo_product_id: "",
   datammo_variant_id: "",
   response_format: "taphoammo",
@@ -170,7 +172,7 @@ export default function ResellerPage() {
       const res = await fetch("/api/reseller/datammo?status=WAITING", { cache: "no-store" });
       const data = await res.json();
       if (res.ok && data?.ok && data?.profile) setDatammoProfile(data.profile);
-    } catch {}
+    } catch { }
   }, []);
 
   useEffect(() => {
@@ -212,6 +214,8 @@ export default function ResellerPage() {
       sku_key: p.sku_key,
       category: p.category || "",
       selling_price: p.selling_price || 0,
+      routing_mode: p.routing_mode || "priority",
+      max_import_price: Number(p.max_import_price || 0) > 0 ? Number(p.max_import_price) : "",
       datammo_product_id: p.datammo_product_id || "",
       datammo_variant_id: p.datammo_variant_id || "",
       response_format: p.response_format || "taphoammo",
@@ -228,9 +232,15 @@ export default function ResellerPage() {
   };
 
   const describeRule = (rule) => {
+    const disabled = rule?.disabled === true || rule?.enabled === false;
+    const maxP = Number(rule?.maxPrice || 0);
     const rType = String(rule?.type || "").toLowerCase();
     if (rType === "manual" || rule?.supplierId === "manual") {
-      return { title: "Kho thủ công", sub: "Xuất trực tiếp từ kho nội bộ" };
+      return {
+        title: "Kho thủ công",
+        sub: disabled ? "Đang tạm tắt · Không lấy hàng" : "Xuất trực tiếp từ kho nội bộ (luôn ưu tiên #1)",
+        disabled,
+      };
     }
     const sup = suppliers.find((s) => s.id === rule?.supplierId);
     const catList = supCatalog[rule?.supplierId]?.products || [];
@@ -240,7 +250,9 @@ export default function ResellerPage() {
     const subParts = [`Mã: ${rule?.productId || "-"}`];
     if (catItem?.stock !== undefined && catItem?.stock !== null) subParts.push(`Tồn: ${catItem.stock}`);
     if (catItem?.price) subParts.push(`Giá nhập: ${Number(catItem.price).toLocaleString("vi-VN")}đ`);
-    return { title: `${supName} · ${prodLabel}`, sub: subParts.join(" | ") };
+    if (maxP > 0) subParts.push(`Trần: ≤ ${maxP.toLocaleString("vi-VN")}đ`);
+    if (disabled) subParts.push("Đang tạm tắt");
+    return { title: `${supName} · ${prodLabel}`, sub: subParts.join(" | "), disabled };
   };
 
   const handleTestSupplier = async (id) => {
@@ -357,6 +369,58 @@ export default function ResellerPage() {
     setRulesAndSync(prodForm.sourceRules.filter((_, idx) => idx !== index));
   };
 
+  const toggleRuleEnabled = (index) => {
+    const next = prodForm.sourceRules.map((r, idx) => {
+      if (idx !== index) return r;
+      const isDisabled = r?.disabled === true || r?.enabled === false;
+      const copy = { ...r };
+      delete copy.enabled;
+      if (isDisabled) {
+        delete copy.disabled;
+      } else {
+        copy.disabled = true;
+      }
+      return copy;
+    });
+    setRulesAndSync(next);
+  };
+
+  const updateRuleMaxPrice = (index, rawVal) => {
+    const num = Math.max(0, Number(rawVal || 0));
+    const next = prodForm.sourceRules.map((r, idx) => {
+      if (idx !== index) return r;
+      const copy = { ...r };
+      if (num > 0) copy.maxPrice = num;
+      else delete copy.maxPrice;
+      return copy;
+    });
+    setRulesAndSync(next);
+  };
+
+  const handleToggleCardRule = async (product, ruleIndex) => {
+    const existing = Array.isArray(product.source_priority) ? product.source_priority : [];
+    if (!existing[ruleIndex]) return;
+    const nextRules = existing.map((r, idx) => {
+      if (idx !== ruleIndex) return r;
+      const isDisabled = r?.disabled === true || r?.enabled === false;
+      const copy = { ...r };
+      delete copy.enabled;
+      if (isDisabled) delete copy.disabled;
+      else copy.disabled = true;
+      return copy;
+    });
+    const res = await fetch("/api/reseller/products", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: product.id, source_priority: nextRules }),
+    });
+    if (res.ok) {
+      const toggledOff = nextRules[ruleIndex]?.disabled === true;
+      setStatusMsg(`${toggledOff ? "Đã tạm tắt" : "Đã bật lại"} nguồn #${ruleIndex + 1} của "${product.name}".`);
+      await loadAll();
+    }
+  };
+
   const handleSaveProduct = async (e) => {
     e.preventDefault();
     setStatusMsg("");
@@ -384,6 +448,8 @@ export default function ResellerPage() {
         sku_key: prodForm.sku_key,
         category: prodForm.category,
         selling_price: Number(prodForm.selling_price || 0),
+        routing_mode: prodForm.routing_mode || "priority",
+        max_import_price: Math.max(0, Number(prodForm.max_import_price || 0)),
         datammo_product_id: prodForm.datammo_product_id,
         datammo_variant_id: prodForm.datammo_variant_id,
         response_format: prodForm.response_format,
@@ -701,7 +767,16 @@ export default function ResellerPage() {
                           <code className="text-xs px-2 py-0.5 rounded bg-sidebar">{p.sku_key}</code>
                         </div>
                         <p className="text-xs text-text-muted mt-1">
-                          Kho tay: <b>{Number(p.manual_stock || 0).toLocaleString("vi-VN")}</b> · Nguồn ưu tiên: <b>{ruleList.length}</b>
+                          Kho tay: <b>{Number(p.manual_stock || 0).toLocaleString("vi-VN")}</b> · Nguồn: <b>{ruleList.length}</b>
+                          {" · "}
+                          {p.routing_mode === "cheapest" ? (
+                            <span className="text-emerald-400 font-medium">Ưu tiên giá rẻ nhất (Kho tay #1)</span>
+                          ) : (
+                            <span>Theo thứ tự #1 → #N</span>
+                          )}
+                          {Number(p.max_import_price || 0) > 0 && (
+                            <span className="text-amber-400"> · Giá trần: ≤ {Number(p.max_import_price).toLocaleString("vi-VN")}đ</span>
+                          )}
                           {p.selling_price > 0 && ` · Giá bán: ${Number(p.selling_price).toLocaleString("vi-VN")}đ`}
                         </p>
                       </div>
@@ -752,12 +827,31 @@ export default function ResellerPage() {
                       <div className="flex flex-wrap gap-1.5 text-[11px]">
                         {ruleList.map((r, rIdx) => {
                           const info = describeRule(r);
+                          const ruleCap = Number(r?.maxPrice || 0);
                           return (
                             <span
                               key={`${p.id}_rule_${rIdx}`}
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-border bg-sidebar/60"
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-border bg-sidebar/60 ${
+                                info.disabled ? "opacity-55 border-dashed" : ""
+                              }`}
                             >
-                              <b>#{rIdx + 1}</b> {info.title}
+                              <b>#{rIdx + 1}</b>
+                              <span className={info.disabled ? "line-through" : ""}>{info.title}</span>
+                              {ruleCap > 0 && (
+                                <span className="text-amber-400">(≤ {ruleCap.toLocaleString("vi-VN")}đ)</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCardRule(p, rIdx)}
+                                title={info.disabled ? "Bật lại nguồn này" : "Tạm tắt nguồn này mà không xóa"}
+                                className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium border ${
+                                  info.disabled
+                                    ? "border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+                                    : "border-green-500/30 text-green-400 hover:bg-green-500/10"
+                                }`}
+                              >
+                                {info.disabled ? "Đang tắt · Bật" : "Bật"}
+                              </button>
                             </span>
                           );
                         })}
@@ -769,17 +863,30 @@ export default function ResellerPage() {
                         <div>
                           Tổng tồn gửi DataMMO: <b className="text-green-500">{check.stock}</b>
                         </div>
+                        {check.allExternalOverPrice && (
+                          <div className="text-[11px] text-amber-400 font-medium">
+                            ⚠️ Tất cả shop ngoài đều vượt giá trần — đã tự đưa tồn các shop về 0 và gửi cảnh báo Telegram.
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
                           {(check.breakdown || []).map((b, bIdx) => (
                             <span key={`${p.id}_chk_${bIdx}`}>
                               <b>{b.supplierName}</b>: <b className="text-text-primary">{b.stock}</b>
-                              {b.cappedByBalance && (
+                              {b.unitPrice > 0 && ` (${Number(b.unitPrice).toLocaleString("vi-VN")}đ)`}
+                              {b.disabled && <span className="text-text-muted"> (Đang tạm tắt)</span>}
+                              {b.overMaxPrice && (
+                                <span className="text-red-400">
+                                  {" "}
+                                  (shop còn {b.rawStock}, vượt trần {Number(b.maxPrice || 0).toLocaleString("vi-VN")}đ)
+                                </span>
+                              )}
+                              {b.cappedByBalance && !b.overMaxPrice && (
                                 <span className="text-amber-500">
                                   {" "}
                                   (shop còn {b.rawStock}, ví {Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
                                 </span>
                               )}
-                              {b.error ? <span className="text-red-500"> ({b.error})</span> : ""}
+                              {b.error && !b.overMaxPrice && !b.disabled ? <span className="text-red-500"> ({b.error})</span> : ""}
                             </span>
                           ))}
                         </div>
@@ -1490,6 +1597,28 @@ export default function ResellerPage() {
             />
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium mb-1">Chế độ chọn nguồn lấy hàng</label>
+              <select
+                value={prodForm.routing_mode}
+                onChange={(e) => setProdForm({ ...prodForm, routing_mode: e.target.value })}
+                className="w-full rounded-lg border border-border bg-bg-secondary px-3 py-2 text-xs"
+              >
+                <option value="priority">Theo thứ tự ưu tiên (#1 → #2 → #3)</option>
+                <option value="cheapest">Ưu tiên giá rẻ nhất (luôn lấy Kho thủ công trước)</option>
+              </select>
+            </div>
+            <Input
+              label="Giá trần nhập tối đa chung (VND · 0 = không giới hạn)"
+              type="number"
+              min="0"
+              value={prodForm.max_import_price}
+              onChange={(e) => setProdForm({ ...prodForm, max_import_price: e.target.value })}
+              placeholder="VD: 45000 (vượt giá này sẽ tự ẩn tồn &amp; không mua)"
+            />
+          </div>
+
           <div className="p-3 rounded-lg border border-border bg-sidebar/40 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold">
@@ -1512,19 +1641,43 @@ export default function ResellerPage() {
                   )}
                   {prodForm.sourceRules.map((rule, idx) => {
                     const info = describeRule(rule);
+                    const isManualRule = String(rule?.type || "").toLowerCase() === "manual" || rule?.supplierId === "manual";
                     return (
                       <div
                         key={`${rule.supplierId || rule.type}_${rule.productId || idx}_${idx}`}
-                        className="flex items-center justify-between gap-2 p-2 rounded border border-border bg-bg-secondary text-xs"
+                        className={`flex flex-wrap items-center justify-between gap-2 p-2 rounded border border-border bg-bg-secondary text-xs ${
+                          info.disabled ? "opacity-60 border-dashed" : ""
+                        }`}
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
-                            <Badge variant={idx === 0 ? "success" : "default"}>#{idx + 1}</Badge>
-                            <span className="font-medium truncate">{info.title}</span>
+                            <Badge variant={info.disabled ? "warning" : idx === 0 ? "success" : "default"}>
+                              {isManualRule ? "Thủ công" : `#${idx + 1}`}
+                            </Badge>
+                            <span className={`font-medium truncate ${info.disabled ? "line-through" : ""}`}>{info.title}</span>
                           </div>
                           <div className="text-[11px] text-text-muted truncate pl-7">{info.sub}</div>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!isManualRule && (
+                            <input
+                              type="number"
+                              min="0"
+                              value={rule.maxPrice || ""}
+                              onChange={(e) => updateRuleMaxPrice(idx, e.target.value)}
+                              placeholder="Trần (theo SP)"
+                              title="Giá nhập tối đa riêng cho nguồn này (VND). Để trống sẽ dùng Giá trần chung của SP."
+                              className="w-28 rounded border border-border bg-sidebar px-2 py-1 text-[11px]"
+                            />
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={info.disabled ? "primary" : "secondary"}
+                            onClick={() => toggleRuleEnabled(idx)}
+                          >
+                            {info.disabled ? "Bật" : "Tắt"}
+                          </Button>
                           <Button type="button" size="sm" variant="ghost" disabled={idx === 0} onClick={() => moveRule(idx, -1)}>↑</Button>
                           <Button type="button" size="sm" variant="ghost" disabled={idx === prodForm.sourceRules.length - 1} onClick={() => moveRule(idx, 1)}>↓</Button>
                           <Button type="button" size="sm" variant="ghost" onClick={() => removeRule(idx)}>✕</Button>

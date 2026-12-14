@@ -14,6 +14,38 @@ import { sendTelegramAlert } from "@/lib/telegramAlert";
 
 const LOW_BALANCE_ALERT_COOLDOWN_MS = 30 * 60 * 1000;
 const lowBalanceAlertAt = new Map();
+const overMaxPriceAlertAt = new Map();
+
+function isRuleDisabled(rule) {
+  return rule?.disabled === true || rule?.enabled === false;
+}
+
+function getRuleMaxPrice(rule, product) {
+  const ruleType = String(rule?.type || "").toLowerCase();
+  if (ruleType === "manual" || rule?.supplierId === "manual") return 0;
+  const ruleMax = Number(rule?.maxPrice || 0);
+  if (ruleMax > 0) return ruleMax;
+  const prodMax = Number(product?.max_import_price || 0);
+  return prodMax > 0 ? prodMax : 0;
+}
+
+function maybeAlertOverMaxPrice({ product, overPriceEntries, totalStock }) {
+  if (!product?.id || !Array.isArray(overPriceEntries) || overPriceEntries.length === 0) return;
+  const key = `${product.id}:over_max_price`;
+  const last = overMaxPriceAlertAt.get(key) || 0;
+  if (Date.now() - last < LOW_BALANCE_ALERT_COOLDOWN_MS) return;
+  overMaxPriceAlertAt.set(key, Date.now());
+  const detailLines = overPriceEntries.map((b) =>
+    `   • <b>${escapeHtml(b.supplierName)}</b>: giá <code>${Number(b.unitPrice || 0).toLocaleString("vi-VN")}</code> &gt; trần <code>${Number(b.maxPrice || 0).toLocaleString("vi-VN")} ${escapeHtml(b.currency || "VND")}</code> (shop còn ${b.rawStock})`
+  );
+  const msg = [
+    `🚨 <b>[CẢNH BÁO TẤT CẢ SHOP VƯỢT GIÁ TRẦN]</b>`,
+    `• Sản phẩm: <b>${escapeHtml(product.name)}</b> (<code>${escapeHtml(product.sku_key)}</code>)`,
+    ...detailLines,
+    `→ <i>Đã tự đưa tồn các shop vượt giá về <b>0</b>. Tổng tồn gửi DataMMO hiện tại: <b>${totalStock}</b>.</i>`,
+  ].join("\n");
+  sendTelegramAlert(msg).catch(() => {});
+}
 
 function maybeAlertLowBalance({ supplier, rule, rawStock, unitPrice, currency, balance, effectiveStock }) {
   if (rawStock <= 0 || effectiveStock > 0) return;
@@ -112,7 +144,8 @@ export async function checkProductStock(skuKeyOrProduct) {
 
   let totalStock = 0;
   const seenManual = new Set();
-  const tasks = [];
+  const orderedEntries = [];
+  const activeTasks = [];
 
   for (const rule of rules) {
     const target = await resolveRuleTarget(rule, suppliersMap);
@@ -122,11 +155,31 @@ export async function checkProductStock(skuKeyOrProduct) {
       if (seenManual.has(product.id)) continue;
       seenManual.add(product.id);
     }
-    tasks.push({ rule, supplier, adapter });
+    if (isRuleDisabled(rule)) {
+      orderedEntries.push({
+        disabledEntry: {
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          type: supplier.type,
+          productId: rule.productId || "",
+          stock: 0,
+          rawStock: 0,
+          unitPrice: 0,
+          maxPrice: getRuleMaxPrice(rule, product),
+          disabled: true,
+          error: "Đang tạm tắt",
+          rule,
+        },
+      });
+      continue;
+    }
+    const taskIdx = activeTasks.length;
+    activeTasks.push({ rule, supplier, adapter });
+    orderedEntries.push({ taskIdx });
   }
 
   const uniqueExternalSuppliers = new Map();
-  for (const { supplier, adapter } of tasks) {
+  for (const { supplier, adapter } of activeTasks) {
     if (supplier.type !== "manual" && adapter?.getBalance && !uniqueExternalSuppliers.has(supplier.id)) {
       uniqueExternalSuppliers.set(supplier.id, { supplier, adapter });
     }
@@ -143,8 +196,9 @@ export async function checkProductStock(skuKeyOrProduct) {
   );
   const balanceBySupplierId = new Map(balanceEntries);
 
-  const breakdown = await Promise.all(
-    tasks.map(async ({ rule, supplier, adapter }) => {
+  const activeResults = await Promise.all(
+    activeTasks.map(async ({ rule, supplier, adapter }) => {
+      const maxPrice = getRuleMaxPrice(rule, product);
       try {
         const offer = adapter.getProductOffer
           ? await adapter.getProductOffer(supplier, rule, product)
@@ -157,22 +211,29 @@ export async function checkProductStock(skuKeyOrProduct) {
         let effectiveStock = rawStock;
         let maxAffordable = null;
         let cappedByBalance = false;
+        let overMaxPrice = false;
         let balance = null;
         let currency = priceCurrency || "";
         let warning = offer?.error || null;
+
+        if (maxPrice > 0 && unitPrice > maxPrice) {
+          overMaxPrice = true;
+          effectiveStock = 0;
+          warning = `Giá ${unitPrice.toLocaleString("vi-VN")} > trần ${maxPrice.toLocaleString("vi-VN")} ${currency || "VND"}`.trim();
+        }
 
         const isPaidExternal = supplier.type !== "manual" && supplier.type !== "http_generic";
         if (isPaidExternal) {
           if (balRes && balRes.ok === false) {
             effectiveStock = 0;
             maxAffordable = 0;
-            cappedByBalance = rawStock > 0;
-            warning = `Không kiểm tra được ví: ${balRes.error}`;
+            cappedByBalance = !overMaxPrice && rawStock > 0;
+            if (!overMaxPrice) warning = `Không kiểm tra được ví: ${balRes.error}`;
           } else if (balRes?.ok && balRes.balance !== null && balRes.balance !== undefined) {
             balance = Number(balRes.balance);
             const balCurrency = String(balRes.currency || "VND").toUpperCase();
             currency = balCurrency;
-            if (unitPrice > 0 && (!priceCurrency || priceCurrency === balCurrency)) {
+            if (!overMaxPrice && unitPrice > 0 && (!priceCurrency || priceCurrency === balCurrency)) {
               maxAffordable = Math.max(0, Math.floor(Math.max(0, balance) / unitPrice));
               effectiveStock = Math.min(rawStock, maxAffordable);
               cappedByBalance = effectiveStock < rawStock;
@@ -199,6 +260,9 @@ export async function checkProductStock(skuKeyOrProduct) {
           stock: effectiveStock,
           rawStock,
           unitPrice,
+          maxPrice,
+          overMaxPrice,
+          disabled: false,
           balance,
           maxAffordable,
           cappedByBalance,
@@ -214,6 +278,7 @@ export async function checkProductStock(skuKeyOrProduct) {
           productId: rule.productId || "",
           stock: 0,
           rawStock: 0,
+          maxPrice,
           error: err.message,
           rule,
         };
@@ -221,11 +286,31 @@ export async function checkProductStock(skuKeyOrProduct) {
     })
   );
 
+  const breakdown = orderedEntries.map((slot) =>
+    slot.disabledEntry ? slot.disabledEntry : activeResults[slot.taskIdx]
+  );
+
   for (const entry of breakdown) {
     totalStock += entry.stock;
   }
 
-  return { ok: true, product, stock: totalStock, breakdown };
+  const activePaidExternal = breakdown.filter(
+    (b) => !b.disabled && b.type !== "manual" && b.type !== "http_generic"
+  );
+  const overPriceWithStock = activePaidExternal.filter((b) => b.overMaxPrice && b.rawStock > 0);
+  const totalExternalStock = activePaidExternal.reduce((s, b) => s + (b.stock || 0), 0);
+  const allExternalOverPrice =
+    activePaidExternal.length > 0 && overPriceWithStock.length > 0 && totalExternalStock === 0;
+
+  if (allExternalOverPrice) {
+    maybeAlertOverMaxPrice({
+      product,
+      overPriceEntries: overPriceWithStock,
+      totalStock,
+    });
+  }
+
+  return { ok: true, product, stock: totalStock, allExternalOverPrice, breakdown };
 }
 
 export async function fulfillOrder({
@@ -271,11 +356,19 @@ export async function fulfillOrder({
   let chosenResult = null;
   let chosenSupplier = null;
 
+  const activeTargets = [];
   for (const rule of rules) {
+    if (isRuleDisabled(rule)) continue;
     const target = await resolveRuleTarget(rule, suppliersMap);
     if (!target) continue;
-    const { supplier, adapter } = target;
+    activeTargets.push({ rule, ...target });
+  }
 
+  // Always prioritize manual inventory first ("vẫn ưu tiên lấy thủ công")
+  const manualTargets = activeTargets.filter((t) => t.supplier.type === "manual");
+  const externalTargets = activeTargets.filter((t) => t.supplier.type !== "manual");
+
+  for (const { rule, supplier, adapter } of manualTargets) {
     try {
       const res = await adapter.purchase(supplier, rule, {
         product,
@@ -294,13 +387,144 @@ export async function fulfillOrder({
     }
   }
 
+  if (!chosenResult && externalTargets.length > 0) {
+    let orderedExternal = externalTargets;
+
+    if (product.routing_mode === "cheapest") {
+      const uniqueSups = new Map();
+      for (const t of externalTargets) {
+        if (t.adapter?.getBalance && !uniqueSups.has(t.supplier.id)) {
+          uniqueSups.set(t.supplier.id, t);
+        }
+      }
+      const balMap = new Map(
+        await Promise.all(
+          Array.from(uniqueSups.entries()).map(async ([id, t]) => {
+            try {
+              return [id, await t.adapter.getBalance(t.supplier)];
+            } catch (err) {
+              return [id, { ok: false, error: err.message }];
+            }
+          })
+        )
+      );
+
+      const evaluated = await Promise.all(
+        externalTargets.map(async (t, idx) => {
+          const maxPrice = getRuleMaxPrice(t.rule, product);
+          try {
+            const offer = t.adapter.getProductOffer
+              ? await t.adapter.getProductOffer(t.supplier, t.rule, product)
+              : { ok: true, stock: await t.adapter.getStockCount(t.supplier, t.rule, product), price: 0, currency: "" };
+            const unitPrice = Number(offer?.price || 0);
+            const rawStock = Math.max(0, Number(offer?.stock) || 0);
+            if (!offer?.ok) {
+              return { ...t, idx, skipReason: `${t.supplier.name}: ${offer?.error || "Không lấy được giá/tồn"}` };
+            }
+            if (maxPrice > 0 && unitPrice > maxPrice) {
+              return {
+                ...t,
+                idx,
+                skipReason: `${t.supplier.name}: Giá ${unitPrice.toLocaleString("vi-VN")}đ > trần ${maxPrice.toLocaleString("vi-VN")}đ`,
+              };
+            }
+            if (rawStock < qty) {
+              return {
+                ...t,
+                idx,
+                skipReason: `${t.supplier.name}: Tồn ${rawStock} < ${qty}`,
+              };
+            }
+            const balRes = balMap.get(t.supplier.id);
+            if (balRes?.ok && unitPrice > 0 && balRes.balance !== null && balRes.balance !== undefined) {
+              const bal = Number(balRes.balance);
+              if (bal < unitPrice * qty) {
+                return {
+                  ...t,
+                  idx,
+                  skipReason: `${t.supplier.name}: Ví ${bal.toLocaleString("vi-VN")}đ không đủ mua x${qty} (${(unitPrice * qty).toLocaleString("vi-VN")}đ)`,
+                };
+              }
+            }
+            return { ...t, idx, unitPrice };
+          } catch (err) {
+            return { ...t, idx, skipReason: `${t.supplier.name}: ${err.message}` };
+          }
+        })
+      );
+
+      const eligible = [];
+      for (const item of evaluated) {
+        if (item.skipReason) {
+          attemptErrors.push(item.skipReason);
+        } else {
+          eligible.push(item);
+        }
+      }
+      eligible.sort((a, b) => {
+        const aPriced = a.unitPrice > 0 ? 0 : 1;
+        const bPriced = b.unitPrice > 0 ? 0 : 1;
+        if (aPriced !== bPriced) return aPriced - bPriced;
+        if (a.unitPrice !== b.unitPrice) return a.unitPrice - b.unitPrice;
+        return a.idx - b.idx;
+      });
+      orderedExternal = eligible;
+    }
+
+    for (const { rule, supplier, adapter } of orderedExternal) {
+      if (product.routing_mode !== "cheapest") {
+        const maxPrice = getRuleMaxPrice(rule, product);
+        if (maxPrice > 0 && adapter.getProductOffer) {
+          try {
+            const offer = await adapter.getProductOffer(supplier, rule, product);
+            const unitPrice = Number(offer?.price || 0);
+            if (offer?.ok && unitPrice > maxPrice) {
+              attemptErrors.push(
+                `${supplier.name}: Giá ${unitPrice.toLocaleString("vi-VN")}đ > trần ${maxPrice.toLocaleString("vi-VN")}đ`
+              );
+              continue;
+            }
+          } catch {}
+        }
+      }
+
+      try {
+        const res = await adapter.purchase(supplier, rule, {
+          product,
+          quantity: qty,
+          orderId: extOrderId,
+          extra,
+        });
+        if (res.ok) {
+          chosenResult = res;
+          chosenSupplier = supplier;
+          break;
+        }
+        attemptErrors.push(`${supplier.name}: ${res.error || "failed"}`);
+      } catch (err) {
+        attemptErrors.push(`${supplier.name}: ${err.message}`);
+      }
+    }
+  }
+
   // Fallback for qty > 1: combine partial stocks across multiple account-type sources when total >= qty
   if (!chosenResult && qty > 1) {
     const stockCheck = await checkProductStock(product);
     const splittable = (stockCheck.breakdown || []).filter((b) => {
       const pt = String(b.rule?.productType || "").toLowerCase();
-      return b.stock > 0 && pt !== "slot" && pt !== "upgrade_account";
+      return !b.disabled && !b.overMaxPrice && b.stock > 0 && pt !== "slot" && pt !== "upgrade_account";
     });
+    if (product.routing_mode === "cheapest") {
+      splittable.sort((a, b) => {
+        const aManual = a.type === "manual" ? 0 : 1;
+        const bManual = b.type === "manual" ? 0 : 1;
+        if (aManual !== bManual) return aManual - bManual;
+        const aPriced = a.unitPrice > 0 ? 0 : 1;
+        const bPriced = b.unitPrice > 0 ? 0 : 1;
+        if (aPriced !== bPriced) return aPriced - bPriced;
+        return (a.unitPrice || 0) - (b.unitPrice || 0);
+      });
+    }
     const maxSplittable = splittable.reduce((sum, b) => sum + b.stock, 0);
     if (maxSplittable >= qty) {
       let remaining = qty;

@@ -331,6 +331,10 @@ export async function POST(request) {
             const totalStock = check.ok ? check.stock : p.manual_stock;
             const detail = (check.breakdown || [])
               .map((b) => {
+                if (b.disabled) return `${escapeHtml(b.supplierName)}: <b>0</b> (tắt)`;
+                if (b.overMaxPrice) {
+                  return `${escapeHtml(b.supplierName)}: <b>0</b> (giá ${Number(b.unitPrice || 0).toLocaleString('vi-VN')} &gt; trần ${Number(b.maxPrice || 0).toLocaleString('vi-VN')})`;
+                }
                 const capNote = b.cappedByBalance
                   ? ` (shop: ${b.rawStock}, ví đủ: ${b.maxAffordable ?? 0})`
                   : '';
@@ -381,10 +385,16 @@ export async function POST(request) {
       const stockUrl = `${baseOrigin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
       const buyUrl = `${baseOrigin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
       const breakdownLines = (check.breakdown || []).map((b, idx) => {
-        const capInfo = b.cappedByBalance
-          ? ` (shop còn ${b.rawStock} · ví ${Number(b.balance ?? 0).toLocaleString('vi-VN')}/${Number(b.unitPrice ?? 0).toLocaleString('vi-VN')} ${escapeHtml(b.currency || '')})`
-          : '';
-        return `  ${idx + 1}. <b>${escapeHtml(b.supplierName)}</b> (${escapeHtml(b.type)}): <code>${b.stock}</code>${capInfo}${b.error ? ` — ❌ ${escapeHtml(b.error)}` : ''}`;
+        if (b.disabled) {
+          return `  ${idx + 1}. <b>${escapeHtml(b.supplierName)}</b> (${escapeHtml(b.type)}): <code>0</code> (đang tạm tắt)`;
+        }
+        const priceNote = b.unitPrice > 0 ? ` · giá ${Number(b.unitPrice).toLocaleString('vi-VN')}` : '';
+        const capInfo = b.overMaxPrice
+          ? ` (shop còn ${b.rawStock} · vượt trần ${Number(b.maxPrice || 0).toLocaleString('vi-VN')} ${escapeHtml(b.currency || 'VND')})`
+          : b.cappedByBalance
+            ? ` (shop còn ${b.rawStock} · ví ${Number(b.balance ?? 0).toLocaleString('vi-VN')}/${Number(b.unitPrice ?? 0).toLocaleString('vi-VN')} ${escapeHtml(b.currency || '')})`
+            : '';
+        return `  ${idx + 1}. <b>${escapeHtml(b.supplierName)}</b> (${escapeHtml(b.type)}): <code>${b.stock}</code>${priceNote}${capInfo}${b.error && !b.overMaxPrice ? ` — ❌ ${escapeHtml(b.error)}` : ''}`;
       });
       await sendTelegramMessage(
         chatId,
