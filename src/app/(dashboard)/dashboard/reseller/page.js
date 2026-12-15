@@ -42,6 +42,82 @@ function makeSlugSku(hint) {
   return `${slug || "sp"}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function PaginationBar({
+  total,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
+  pageSizeOptions = [10, 20, 50, 100],
+  unitLabel = "mục",
+  allowAll = false,
+}) {
+  if (total === 0 && !allowAll) return null;
+  const isAll = allowAll && pageSize === "all";
+  const numSize = isAll ? Math.max(1, total) : Math.max(1, Number(pageSize) || 20);
+  const totalPages = Math.max(1, Math.ceil(total / numSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const start = total === 0 ? 0 : (safePage - 1) * numSize + 1;
+  const end = Math.min(total, safePage * numSize);
+
+  const pageNums = [];
+  const winStart = Math.max(1, safePage - 2);
+  const winEnd = Math.min(totalPages, safePage + 2);
+  for (let i = winStart; i <= winEnd; i++) pageNums.push(i);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/50 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-text-muted">
+        <span>
+          Hiển thị <b>{start}</b>–<b>{end}</b> / <b>{total.toLocaleString("vi-VN")}</b> {unitLabel}
+        </span>
+        <select
+          value={String(pageSize)}
+          onChange={(e) => {
+            const v = e.target.value;
+            onPageSizeChange(v === "all" ? "all" : Number(v));
+            onPageChange(1);
+          }}
+          className="rounded border border-border bg-bg-secondary px-2 py-1 text-xs text-text-primary"
+        >
+          {allowAll && <option value="all">Tất cả</option>}
+          {pageSizeOptions.map((n) => (
+            <option key={`ps_${n}`} value={String(n)}>
+              {n} / trang
+            </option>
+          ))}
+        </select>
+      </div>
+      {!isAll && totalPages > 1 && (
+        <div className="flex flex-wrap items-center gap-1">
+          <Button size="sm" variant="ghost" disabled={safePage <= 1} onClick={() => onPageChange(1)}>
+            «
+          </Button>
+          <Button size="sm" variant="ghost" disabled={safePage <= 1} onClick={() => onPageChange(safePage - 1)}>
+            ‹ Trước
+          </Button>
+          {pageNums.map((n) => (
+            <Button
+              key={`pg_${n}`}
+              size="sm"
+              variant={n === safePage ? "primary" : "ghost"}
+              onClick={() => onPageChange(n)}
+            >
+              {n}
+            </Button>
+          ))}
+          <Button size="sm" variant="ghost" disabled={safePage >= totalPages} onClick={() => onPageChange(safePage + 1)}>
+            Sau ›
+          </Button>
+          <Button size="sm" variant="ghost" disabled={safePage >= totalPages} onClick={() => onPageChange(totalPages)}>
+            »
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ResellerPage() {
   const [tab, setTab] = useState("products"); // products | stock | suppliers | orders
   const [origin, setOrigin] = useState("https://ainoname.site");
@@ -105,6 +181,20 @@ export default function ResellerPage() {
   const [ordersSubTab, setOrdersSubTab] = useState("orders"); // orders | cost_history
   const [costHistorySearch, setCostHistorySearch] = useState("");
   const [costDateFilter, setCostDateFilter] = useState("all"); // all | today | 7d | 30d
+  const [costChannelFilter, setCostChannelFilter] = useState("all"); // selling channel (DataMMO acc)
+  const [costShopFilter, setCostShopFilter] = useState("all"); // buying supplier shop
+  const [costPage, setCostPage] = useState(1);
+  const [costPageSize, setCostPageSize] = useState(20);
+  const [orderSearch, setOrderSearch] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState("all");
+  const [orderChannelFilter, setOrderChannelFilter] = useState("all");
+  const [orderShopFilter, setOrderShopFilter] = useState("all");
+  const [ordersCompact, setOrdersCompact] = useState(false);
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersPageSize, setOrdersPageSize] = useState(10);
+  const [stockSearch, setStockSearch] = useState("");
+  const [stockPage, setStockPage] = useState(1);
+  const [stockPageSize, setStockPageSize] = useState(20);
   // DataMMO Selling Channels (Nơi bán — strictly separate from Shop lấy hàng)
   const [datammoAccounts, setDatammoAccounts] = useState([]);
   const [showDatammoModal, setShowDatammoModal] = useState(false);
@@ -121,6 +211,8 @@ export default function ResellerPage() {
   const [hiddenProdIds, setHiddenProdIds] = useState([]);
   const [expandedCards, setExpandedCards] = useState({});
   const [showHiddenSection, setShowHiddenSection] = useState(false);
+  const [prodPage, setProdPage] = useState(1);
+  const [prodPageSize, setProdPageSize] = useState("all");
 
   const sourcingSuppliers = suppliers.filter((s) => s.type !== "datammo");
 
@@ -975,6 +1067,7 @@ export default function ResellerPage() {
                     onChange={(e) => {
                       setProdSort(e.target.value);
                       persistPref("reseller_prod_sort", e.target.value);
+                      setProdPage(1);
                     }}
                     className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-xs"
                   >
@@ -983,6 +1076,21 @@ export default function ResellerPage() {
                     <option value="active_first">Sắp xếp: Đang bán lên đầu</option>
                     <option value="imported">Sắp xếp: Nhập nhiều nhất</option>
                     <option value="name">Sắp xếp: Tên A → Z</option>
+                  </select>
+                  <select
+                    value={String(prodPageSize)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setProdPageSize(v === "all" ? "all" : Number(v));
+                      setProdPage(1);
+                    }}
+                    className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-xs"
+                    title="Số sản phẩm hiển thị mỗi trang"
+                  >
+                    <option value="all">Hiển thị: Tất cả SP</option>
+                    <option value="10">10 SP / trang</option>
+                    <option value="20">20 SP / trang</option>
+                    <option value="50">50 SP / trang</option>
                   </select>
                 </div>
               );
@@ -1036,6 +1144,12 @@ export default function ResellerPage() {
             const visibleProds = sortedProds.filter((p) => !hiddenProdIds.includes(p.id));
             const hiddenList = sortedProds.filter((p) => hiddenProdIds.includes(p.id));
             const visibleIds = visibleProds.map((p) => p.id);
+            const isProdAll = prodPageSize === "all";
+            const prodNumSize = isProdAll ? Math.max(1, visibleProds.length) : Math.max(1, Number(prodPageSize) || 10);
+            const safeProdPage = Math.min(Math.max(1, prodPage), Math.max(1, Math.ceil(visibleProds.length / prodNumSize)));
+            const pagedProds = isProdAll
+              ? visibleProds
+              : visibleProds.slice((safeProdPage - 1) * prodNumSize, safeProdPage * prodNumSize);
 
             const renderProductCard = (p, pIdx, isHiddenView = false) => {
               const stockUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
@@ -1159,6 +1273,9 @@ export default function ResellerPage() {
                             variant="ghost"
                             onClick={() => {
                               setCostHistorySearch(p.sku_key);
+                              setCostChannelFilter("all");
+                              setCostShopFilter("all");
+                              setCostPage(1);
                               setOrdersSubTab("cost_history");
                               setTab("orders");
                             }}
@@ -1339,9 +1456,23 @@ export default function ResellerPage() {
                     Không có sản phẩm nào đang hiển thị khớp bộ lọc.
                   </Card>
                 ) : (
-                  <div className={`grid gap-4 ${compactCards ? "grid-cols-1" : "grid-cols-1 xl:grid-cols-2"}`}>
-                    {visibleProds.map((p, idx) => renderProductCard(p, idx, false))}
-                  </div>
+                  <>
+                    <div className={`grid gap-4 ${compactCards ? "grid-cols-1" : "grid-cols-1 xl:grid-cols-2"}`}>
+                      {pagedProds.map((p) => renderProductCard(p, visibleIds.indexOf(p.id), false))}
+                    </div>
+                    {(!isProdAll || visibleProds.length > 10) && (
+                      <PaginationBar
+                        total={visibleProds.length}
+                        page={safeProdPage}
+                        pageSize={prodPageSize}
+                        onPageChange={setProdPage}
+                        onPageSizeChange={setProdPageSize}
+                        pageSizeOptions={[10, 20, 50]}
+                        unitLabel="sản phẩm"
+                        allowAll
+                      />
+                    )}
+                  </>
                 )}
 
                 {hiddenList.length > 0 && (
@@ -1538,37 +1669,77 @@ export default function ResellerPage() {
               </div>
             )}
 
-            <div className="space-y-2 max-h-[500px] overflow-y-auto">
-              {stockItems.map((item) => (
-                <div key={item.id} className="flex items-center justify-between gap-2 p-2 rounded border border-border text-xs">
-                  <div className="min-w-0 flex-1">
-                    <Badge variant={item.status === "available" ? "success" : "default"} className="mr-2">
-                      {item.status}
-                    </Badge>
-                    <code className="break-all">{item.content}</code>
-                    {item.order_id && <span className="ml-2 text-text-muted">({item.order_id})</span>}
+            {(() => {
+              const sKw = stockSearch.trim().toLowerCase();
+              const filteredStock = sKw
+                ? stockItems.filter(
+                    (it) =>
+                      String(it.content || "").toLowerCase().includes(sKw) ||
+                      String(it.order_id || "").toLowerCase().includes(sKw)
+                  )
+                : stockItems;
+              const sTotalPages = Math.max(1, Math.ceil(filteredStock.length / stockPageSize));
+              const sSafePage = Math.min(Math.max(1, stockPage), sTotalPages);
+              const pagedStock = filteredStock.slice((sSafePage - 1) * stockPageSize, sSafePage * stockPageSize);
+              return (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Input
+                      value={stockSearch}
+                      onChange={(e) => {
+                        setStockSearch(e.target.value);
+                        setStockPage(1);
+                      }}
+                      placeholder="Tìm nhanh nội dung hàng hoặc mã đơn..."
+                      className="w-72 text-xs"
+                    />
+                    <span className="text-xs text-text-muted">
+                      Khớp bộ lọc: <b>{filteredStock.length}</b> dòng
+                    </span>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() =>
-                      openConfirmDelete({
-                        title: "Xác nhận xóa dòng kho",
-                        message: `Bạn có chắc muốn xóa dòng kho "${String(item.content || "").slice(0, 60)}"?`,
-                        onConfirm: async () => {
-                          await fetch(`/api/reseller/stock?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
-                          await loadStock(selectedProductId);
-                          await loadAll();
-                        },
-                      })
-                    }
-                  >
-                    Xóa
-                  </Button>
-                </div>
-              ))}
-              {stockItems.length === 0 && <p className="text-sm text-text-muted">Không có dòng nào phù hợp.</p>}
-            </div>
+                  <div className="space-y-2 max-h-[500px] overflow-y-auto">
+                    {pagedStock.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-2 p-2 rounded border border-border text-xs">
+                        <div className="min-w-0 flex-1">
+                          <Badge variant={item.status === "available" ? "success" : "default"} className="mr-2">
+                            {item.status}
+                          </Badge>
+                          <code className="break-all">{item.content}</code>
+                          {item.order_id && <span className="ml-2 text-text-muted">({item.order_id})</span>}
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            openConfirmDelete({
+                              title: "Xác nhận xóa dòng kho",
+                              message: `Bạn có chắc muốn xóa dòng kho "${String(item.content || "").slice(0, 60)}"?`,
+                              onConfirm: async () => {
+                                await fetch(`/api/reseller/stock?id=${encodeURIComponent(item.id)}`, { method: "DELETE" });
+                                await loadStock(selectedProductId);
+                                await loadAll();
+                              },
+                            })
+                          }
+                        >
+                          Xóa
+                        </Button>
+                      </div>
+                    ))}
+                    {filteredStock.length === 0 && <p className="text-sm text-text-muted">Không có dòng nào phù hợp.</p>}
+                  </div>
+                  <PaginationBar
+                    total={filteredStock.length}
+                    page={sSafePage}
+                    pageSize={stockPageSize}
+                    onPageChange={setStockPage}
+                    onPageSizeChange={setStockPageSize}
+                    pageSizeOptions={[20, 50, 100]}
+                    unitLabel="dòng kho"
+                  />
+                </>
+              );
+            })()}
           </Card>
         </div>
       )}
@@ -1942,7 +2113,25 @@ export default function ResellerPage() {
       )}
 
       {/* TAB 4: COMPACT ORDERS + PURCHASE COST HISTORY */}
-      {tab === "orders" && (
+      {tab === "orders" && (() => {
+        const prodById = new Map(products.map((p) => [p.id, p]));
+        const prodBySku = new Map(products.map((p) => [p.sku_key, p]));
+        const resolveSellingChannel = (o) => {
+          const direct = String(o.meta?.datammoChannel || "").trim();
+          if (direct) return direct;
+          const prod = prodById.get(o.product_id) || prodBySku.get(o.sku_key);
+          return String(prod?.datammo_channel || "").trim();
+        };
+
+        const knownSellingChannels = Array.from(
+          new Set([
+            ...datammoAccounts.map((a) => String(a.username || a.name || "").trim()).filter(Boolean),
+            ...products.map((p) => String(p.datammo_channel || "").trim()).filter(Boolean),
+            ...orders.map((o) => resolveSellingChannel(o)).filter(Boolean),
+          ])
+        );
+
+        return (
         <Card className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -1975,6 +2164,7 @@ export default function ResellerPage() {
               if (costDateFilter === "today" && createdMs < todayStart.getTime()) return;
               if (costDateFilter === "7d" && createdMs < nowMs - 7 * 86400_000) return;
               if (costDateFilter === "30d" && createdMs < nowMs - 30 * 86400_000) return;
+              const sellingChannel = resolveSellingChannel(o);
               const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
               if (chunks.length > 0) {
                 chunks.forEach((c, cIdx) => {
@@ -1984,8 +2174,8 @@ export default function ResellerPage() {
                     external_order_id: o.external_order_id,
                     status: o.status,
                     sku_key: o.sku_key,
-                    datammoChannel: o.meta?.datammoChannel || "",
-                    supplierName: c.supplierName,
+                    datammoChannel: sellingChannel,
+                    supplierName: c.supplierName || "manual",
                     productName: c.productName || c.productId || "",
                     quantity: Number(c.quantity || 1),
                     unitPrice: Number(c.unitPrice || 0),
@@ -2001,7 +2191,7 @@ export default function ResellerPage() {
                   external_order_id: o.external_order_id,
                   status: o.status,
                   sku_key: o.sku_key,
-                  datammoChannel: o.meta?.datammoChannel || "",
+                  datammoChannel: sellingChannel,
                   supplierName: o.supplier_type || "-",
                   productName: "",
                   quantity: qtyNum,
@@ -2010,31 +2200,78 @@ export default function ResellerPage() {
                 });
               }
             });
-            const filtered = rows.filter((r) => {
+
+            const availableShops = Array.from(
+              new Set([
+                ...sourcingSuppliers.map((s) => s.name).filter(Boolean),
+                ...rows.map((r) => r.supplierName).filter(Boolean),
+              ])
+            );
+            const availableChannels = Array.from(
+              new Set([
+                ...knownSellingChannels,
+                ...rows.map((r) => r.datammoChannel).filter(Boolean),
+              ])
+            );
+
+            // Compute breakdown BEFORE channel/shop filter so user can always click any shop or DataMMO acc pill quickly
+            const baseSearched = rows.filter((r) => {
               if (!kw) return true;
               return (
                 String(r.sku_key || "").toLowerCase().includes(kw) ||
                 String(r.supplierName || "").toLowerCase().includes(kw) ||
+                String(r.datammoChannel || "").toLowerCase().includes(kw) ||
                 String(r.productName || "").toLowerCase().includes(kw) ||
                 String(r.external_order_id || "").toLowerCase().includes(kw)
               );
             });
+
+            const filtered = baseSearched.filter((r) => {
+              if (costChannelFilter === "__shared__" && r.datammoChannel) return false;
+              if (costChannelFilter !== "all" && costChannelFilter !== "__shared__" && r.datammoChannel !== costChannelFilter) return false;
+              if (costShopFilter !== "all" && r.supplierName !== costShopFilter) return false;
+              return true;
+            });
+
             const sumQty = filtered.reduce((s, r) => s + r.quantity, 0);
             const sumCost = filtered.reduce((s, r) => s + r.totalCost, 0);
             const avgUnit = sumQty > 0 ? Math.round(sumCost / sumQty) : 0;
+
+            const byChannelSummary = new Map();
             const byShopSummary = new Map();
-            filtered.forEach((r) => {
-              const prev = byShopSummary.get(r.supplierName) || { qty: 0, cost: 0 };
-              byShopSummary.set(r.supplierName, { qty: prev.qty + r.quantity, cost: prev.cost + r.totalCost });
+            baseSearched.forEach((r) => {
+              const matchesShop = costShopFilter === "all" || r.supplierName === costShopFilter;
+              if (matchesShop) {
+                const chKey = r.datammoChannel || "__shared__";
+                const prevCh = byChannelSummary.get(chKey) || { qty: 0, cost: 0 };
+                byChannelSummary.set(chKey, { qty: prevCh.qty + r.quantity, cost: prevCh.cost + r.totalCost });
+              }
+
+              const matchesChannel =
+                costChannelFilter === "all" ||
+                (costChannelFilter === "__shared__" ? !r.datammoChannel : r.datammoChannel === costChannelFilter);
+              if (matchesChannel) {
+                const shKey = r.supplierName || "-";
+                const prevSh = byShopSummary.get(shKey) || { qty: 0, cost: 0 };
+                byShopSummary.set(shKey, { qty: prevSh.qty + r.quantity, cost: prevSh.cost + r.totalCost });
+              }
             });
+
+            const costTotalPages = Math.max(1, Math.ceil(filtered.length / costPageSize));
+            const costSafePage = Math.min(Math.max(1, costPage), costTotalPages);
+            const pagedCostRows = filtered.slice((costSafePage - 1) * costPageSize, costSafePage * costPageSize);
+
             return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       value={costHistorySearch}
-                      onChange={(e) => setCostHistorySearch(e.target.value)}
-                      placeholder="Lọc theo SKU sản phẩm, tên shop hoặc mã đơn..."
+                      onChange={(e) => {
+                        setCostHistorySearch(e.target.value);
+                        setCostPage(1);
+                      }}
+                      placeholder="Tìm SKU, acc DataMMO, shop nguồn, mã đơn..."
                       className="w-72 text-xs"
                     />
                     {[
@@ -2047,7 +2284,10 @@ export default function ResellerPage() {
                         key={df.id}
                         size="sm"
                         variant={costDateFilter === df.id ? "primary" : "ghost"}
-                        onClick={() => setCostDateFilter(df.id)}
+                        onClick={() => {
+                          setCostDateFilter(df.id);
+                          setCostPage(1);
+                        }}
                       >
                         {df.label}
                       </Button>
@@ -2058,234 +2298,492 @@ export default function ResellerPage() {
                   </span>
                 </div>
 
-                <div className="p-3 rounded-lg border border-border bg-sidebar/50 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-4">
-                    <span>
-                      Tổng SL đã nhập: <b className="text-primary text-sm">{sumQty.toLocaleString("vi-VN")}</b> cái
-                    </span>
-                    <span>
-                      Tổng tiền thu vào: <b className="text-amber-400 text-sm">{sumCost.toLocaleString("vi-VN")}đ</b>
-                    </span>
-                    <span>
-                      Đơn giá TB: <b>{avgUnit.toLocaleString("vi-VN")}đ</b>/cái
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {Array.from(byShopSummary.entries()).map(([sName, st]) => (
-                      <Badge key={`sum_shop_${sName}`} variant="default">
-                        {sName}: {st.qty} cái · {st.cost.toLocaleString("vi-VN")}đ
-                      </Badge>
+                {/* Clear 2-axis quick filter: Sàn bán (Acc DataMMO) vs Shop mua vào */}
+                <div className="p-2.5 rounded-lg border border-border bg-sidebar/30 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-text-muted font-medium min-w-[130px]">Sàn bán (Acc DataMMO):</span>
+                    <Button
+                      size="sm"
+                      variant={costChannelFilter === "all" ? "primary" : "ghost"}
+                      onClick={() => {
+                        setCostChannelFilter("all");
+                        setCostPage(1);
+                      }}
+                    >
+                      Tất cả sàn
+                    </Button>
+                    {availableChannels.map((ch) => (
+                      <Button
+                        key={`flt_ch_${ch}`}
+                        size="sm"
+                        variant={costChannelFilter === ch ? "primary" : "secondary"}
+                        onClick={() => {
+                          setCostChannelFilter(costChannelFilter === ch ? "all" : ch);
+                          setCostPage(1);
+                        }}
+                      >
+                        {ch}
+                      </Button>
                     ))}
+                    <Button
+                      size="sm"
+                      variant={costChannelFilter === "__shared__" ? "primary" : "ghost"}
+                      onClick={() => {
+                        setCostChannelFilter(costChannelFilter === "__shared__" ? "all" : "__shared__");
+                        setCostPage(1);
+                      }}
+                    >
+                      Chưa gán acc
+                    </Button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-border/40">
+                    <span className="text-text-muted font-medium min-w-[130px]">Shop mua vào (Nguồn):</span>
+                    <Button
+                      size="sm"
+                      variant={costShopFilter === "all" ? "primary" : "ghost"}
+                      onClick={() => {
+                        setCostShopFilter("all");
+                        setCostPage(1);
+                      }}
+                    >
+                      Tất cả shop
+                    </Button>
+                    {availableShops.map((sh) => (
+                      <Button
+                        key={`flt_sh_${sh}`}
+                        size="sm"
+                        variant={costShopFilter === sh ? "primary" : "secondary"}
+                        onClick={() => {
+                          setCostShopFilter(costShopFilter === sh ? "all" : sh);
+                          setCostPage(1);
+                        }}
+                      >
+                        {sh}
+                      </Button>
+                    ))}
+                    {(costChannelFilter !== "all" || costShopFilter !== "all" || costHistorySearch) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setCostChannelFilter("all");
+                          setCostShopFilter("all");
+                          setCostHistorySearch("");
+                          setCostPage(1);
+                        }}
+                      >
+                        Xóa lọc
+                      </Button>
+                    )}
                   </div>
                 </div>
+
+                {/* Totals + breakdown by DataMMO Selling Account AND by Sourcing Shop */}
+                <div className="p-3 rounded-lg border border-border bg-sidebar/50 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <span>
+                        Tổng SL đã nhập: <b className="text-primary text-sm">{sumQty.toLocaleString("vi-VN")}</b> cái
+                      </span>
+                      <span>
+                        Tổng tiền thu vào: <b className="text-amber-400 text-sm">{sumCost.toLocaleString("vi-VN")}đ</b>
+                      </span>
+                      <span>
+                        Đơn giá TB: <b>{avgUnit.toLocaleString("vi-VN")}đ</b>/cái
+                      </span>
+                    </div>
+                  </div>
+                  {byChannelSummary.size > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-border/40">
+                      <span className="text-[11px] text-text-muted">Theo acc bán DataMMO:</span>
+                      {Array.from(byChannelSummary.entries()).map(([chKey, st]) => {
+                        const label = chKey === "__shared__" ? "Chưa gán acc" : chKey;
+                        const active = costChannelFilter === chKey;
+                        return (
+                          <button
+                            key={`sum_ch_${chKey}`}
+                            type="button"
+                            onClick={() => {
+                              setCostChannelFilter(active ? "all" : chKey);
+                              setCostPage(1);
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] transition ${
+                              active
+                                ? "border-primary bg-primary/15 text-primary font-semibold"
+                                : "border-border bg-bg-secondary hover:border-primary/50"
+                            }`}
+                          >
+                            Sàn <b>{label}</b>: {st.qty} cái · <span className="text-amber-400">{st.cost.toLocaleString("vi-VN")}đ</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {byShopSummary.size > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-text-muted">Theo shop mua vào:</span>
+                      {Array.from(byShopSummary.entries()).map(([sName, st]) => {
+                        const active = costShopFilter === sName;
+                        return (
+                          <button
+                            key={`sum_shop_${sName}`}
+                            type="button"
+                            onClick={() => {
+                              setCostShopFilter(active ? "all" : sName);
+                              setCostPage(1);
+                            }}
+                            className={`px-2 py-0.5 rounded border text-[11px] transition ${
+                              active
+                                ? "border-primary bg-primary/15 text-primary font-semibold"
+                                : "border-border bg-bg-secondary hover:border-primary/50"
+                            }`}
+                          >
+                            Mua <b>{sName}</b>: {st.qty} cái · <span className="text-amber-400">{st.cost.toLocaleString("vi-VN")}đ</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {filtered.length === 0 ? (
                   <p className="text-sm text-text-muted">Chưa có dữ liệu giá thu vào khớp bộ lọc.</p>
                 ) : (
-                  <div className="overflow-x-auto border border-border rounded-lg">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-sidebar/70 text-text-muted border-b border-border">
-                        <tr>
-                          <th className="py-2 px-3">Thời gian</th>
-                          <th className="py-2 px-3">Mã đơn</th>
-                          <th className="py-2 px-3">SP bán (SKU)</th>
-                          <th className="py-2 px-3">Shop &amp; Mã thu vào</th>
-                          <th className="py-2 px-3 text-right">SL</th>
-                          <th className="py-2 px-3 text-right">Giá thu vào / cái</th>
-                          <th className="py-2 px-3 text-right">Tổng tiền thu</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/50">
-                        {filtered.map((r) => (
-                          <tr key={r.key} className="hover:bg-sidebar/30">
-                            <td className="py-2 px-3 whitespace-nowrap text-text-muted">
-                              {r.created_at ? new Date(r.created_at).toLocaleString("vi-VN") : "-"}
-                            </td>
-                            <td className="py-2 px-3 font-mono">{r.external_order_id}</td>
-                            <td className="py-2 px-3">
-                              <span className="font-medium">{r.sku_key}</span>
-                              {r.datammoChannel && (
-                                <span className="ml-1.5 text-[10px] text-primary">({r.datammoChannel})</span>
-                              )}
-                            </td>
-                            <td className="py-2 px-3">
-                              <b>{r.supplierName}</b>
-                              {r.productName ? <span className="text-text-muted"> · {r.productName}</span> : null}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono">{r.quantity}</td>
-                            <td className="py-2 px-3 text-right font-semibold text-amber-400">
-                              {r.unitPrice.toLocaleString("vi-VN")}đ
-                            </td>
-                            <td className="py-2 px-3 text-right font-semibold">
-                              {r.totalCost.toLocaleString("vi-VN")}đ
-                            </td>
+                  <>
+                    <div className="overflow-x-auto border border-border rounded-lg">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-sidebar/70 text-text-muted border-b border-border">
+                          <tr>
+                            <th className="py-2 px-3">Thời gian</th>
+                            <th className="py-2 px-3">Mã đơn</th>
+                            <th className="py-2 px-3">Sàn bán (Acc DataMMO)</th>
+                            <th className="py-2 px-3">SP bán (SKU)</th>
+                            <th className="py-2 px-3">Shop mua vào &amp; Mã nguồn</th>
+                            <th className="py-2 px-3 text-right">SL</th>
+                            <th className="py-2 px-3 text-right">Giá thu / cái</th>
+                            <th className="py-2 px-3 text-right">Tổng tiền thu</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-border/50">
+                          {pagedCostRows.map((r) => (
+                            <tr key={r.key} className="hover:bg-sidebar/30">
+                              <td className="py-2 px-3 whitespace-nowrap text-text-muted">
+                                {r.created_at ? new Date(r.created_at).toLocaleString("vi-VN") : "-"}
+                              </td>
+                              <td className="py-2 px-3 font-mono">{r.external_order_id}</td>
+                              <td className="py-2 px-3">
+                                {r.datammoChannel ? (
+                                  <Badge variant="info">{r.datammoChannel}</Badge>
+                                ) : (
+                                  <span className="text-text-muted">Chưa gán acc</span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 font-medium">{r.sku_key}</td>
+                              <td className="py-2 px-3">
+                                <b>{r.supplierName}</b>
+                                {r.productName ? <span className="text-text-muted"> · {r.productName}</span> : null}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono">{r.quantity}</td>
+                              <td className="py-2 px-3 text-right font-semibold text-amber-400">
+                                {r.unitPrice.toLocaleString("vi-VN")}đ
+                              </td>
+                              <td className="py-2 px-3 text-right font-semibold">
+                                {r.totalCost.toLocaleString("vi-VN")}đ
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <PaginationBar
+                      total={filtered.length}
+                      page={costSafePage}
+                      pageSize={costPageSize}
+                      onPageChange={setCostPage}
+                      onPageSizeChange={setCostPageSize}
+                      pageSizeOptions={[15, 20, 50, 100]}
+                      unitLabel="lượt thu hàng"
+                    />
+                  </>
                 )}
               </div>
             );
-          })() : (
-            <>
-              {orders.map((o) => {
-                const items = Array.isArray(o.delivered_items) ? o.delivered_items : [];
-                const isExpanded = !!expandedOrders[o.id];
-                const previewText = items.slice(0, 2).join("\n");
-                const costChunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
-                return (
-                  <div key={o.id} className="p-3 rounded border border-border text-xs space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant={o.status === "completed" ? "success" : o.status === "pending" ? "warning" : "error"}>
-                          {o.status}
-                        </Badge>
-                        {o.meta?.datammoChannel && (
-                          <Badge variant="info">Bán: {o.meta.datammoChannel}</Badge>
-                        )}
-                        <code className="font-semibold">{o.external_order_id}</code>
-                        <span className="text-text-muted">
-                          <b>{o.sku_key}</b> x{o.quantity} · Nguồn: <b>{o.supplier_type || "-"}</b>
-                          {costChunks.length > 0 ? (
-                            <>
-                              {" · "}Thu vào:{" "}
-                              <b className="text-amber-400">
-                                {costChunks.map((c) => `${c.supplierName}: ${Number(c.unitPrice || 0).toLocaleString("vi-VN")}đ×${c.quantity}`).join(" + ")}
-                              </b>
-                              {` (Tổng ${Number(o.cost_amount || 0).toLocaleString("vi-VN")}đ)`}
-                            </>
-                          ) : (
-                            o.cost_amount > 0 && ` · Thu vào: ${Number(o.cost_amount).toLocaleString("vi-VN")}đ`
+          })() : (() => {
+            const oKw = orderSearch.trim().toLowerCase();
+            const orderShops = Array.from(
+              new Set([
+                ...sourcingSuppliers.map((s) => s.name).filter(Boolean),
+                ...orders.flatMap((o) => {
+                  const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
+                  return chunks.length > 0
+                    ? chunks.map((c) => c.supplierName).filter(Boolean)
+                    : [o.supplier_type].filter(Boolean);
+                }),
+              ])
+            );
+
+            const filteredOrders = orders.filter((o) => {
+              if (orderStatusFilter !== "all" && o.status !== orderStatusFilter) return false;
+              const sellingCh = resolveSellingChannel(o);
+              if (orderChannelFilter === "__shared__" && sellingCh) return false;
+              if (orderChannelFilter !== "all" && orderChannelFilter !== "__shared__" && sellingCh !== orderChannelFilter) return false;
+              if (orderShopFilter !== "all") {
+                const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
+                const shopsInOrder = chunks.length > 0
+                  ? chunks.map((c) => c.supplierName)
+                  : [o.supplier_type];
+                if (!shopsInOrder.includes(orderShopFilter)) return false;
+              }
+              if (!oKw) return true;
+              const itemsStr = Array.isArray(o.delivered_items) ? o.delivered_items.join(" ") : "";
+              return (
+                String(o.external_order_id || "").toLowerCase().includes(oKw) ||
+                String(o.sku_key || "").toLowerCase().includes(oKw) ||
+                String(sellingCh).toLowerCase().includes(oKw) ||
+                itemsStr.toLowerCase().includes(oKw)
+              );
+            });
+
+            const ordTotalPages = Math.max(1, Math.ceil(filteredOrders.length / ordersPageSize));
+            const ordSafePage = Math.min(Math.max(1, ordersPage), ordTotalPages);
+            const pagedOrders = filteredOrders.slice((ordSafePage - 1) * ordersPageSize, ordSafePage * ordersPageSize);
+
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      value={orderSearch}
+                      onChange={(e) => {
+                        setOrderSearch(e.target.value);
+                        setOrdersPage(1);
+                      }}
+                      placeholder="Tìm mã đơn, SKU, acc bán, nội dung hàng..."
+                      className="w-64 text-xs"
+                    />
+                    <select
+                      value={orderStatusFilter}
+                      onChange={(e) => {
+                        setOrderStatusFilter(e.target.value);
+                        setOrdersPage(1);
+                      }}
+                      className="rounded-lg border border-border bg-bg-secondary px-2 py-1.5 text-xs"
+                    >
+                      <option value="all">Mọi trạng thái</option>
+                      <option value="completed">completed</option>
+                      <option value="pending">pending</option>
+                      <option value="failed">failed</option>
+                    </select>
+                    <select
+                      value={orderChannelFilter}
+                      onChange={(e) => {
+                        setOrderChannelFilter(e.target.value);
+                        setOrdersPage(1);
+                      }}
+                      className="rounded-lg border border-border bg-bg-secondary px-2 py-1.5 text-xs"
+                    >
+                      <option value="all">Sàn bán: Tất cả</option>
+                      {knownSellingChannels.map((ch) => (
+                        <option key={`ord_ch_${ch}`} value={ch}>Sàn bán: {ch}</option>
+                      ))}
+                      <option value="__shared__">Sàn bán: Chưa gán acc</option>
+                    </select>
+                    <select
+                      value={orderShopFilter}
+                      onChange={(e) => {
+                        setOrderShopFilter(e.target.value);
+                        setOrdersPage(1);
+                      }}
+                      className="rounded-lg border border-border bg-bg-secondary px-2 py-1.5 text-xs"
+                    >
+                      <option value="all">Shop mua: Tất cả</option>
+                      {orderShops.map((sh) => (
+                        <option key={`ord_sh_${sh}`} value={sh}>Shop mua: {sh}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={ordersCompact ? "primary" : "secondary"}
+                    onClick={() => setOrdersCompact((v) => !v)}
+                  >
+                    {ordersCompact ? "Mở chi tiết dòng hàng" : "Thu gọn danh sách"}
+                  </Button>
+                </div>
+
+                {pagedOrders.map((o) => {
+                  const items = Array.isArray(o.delivered_items) ? o.delivered_items : [];
+                  const isExpanded = !!expandedOrders[o.id];
+                  const previewText = items.slice(0, 2).join("\n");
+                  const costChunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
+                  const sellingCh = resolveSellingChannel(o);
+                  return (
+                    <div key={o.id} className="p-3 rounded border border-border text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge variant={o.status === "completed" ? "success" : o.status === "pending" ? "warning" : "error"}>
+                            {o.status}
+                          </Badge>
+                          {sellingCh && (
+                            <Badge variant="info">Sàn bán: {sellingCh}</Badge>
                           )}
-                        </span>
-                      </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {items.length > 0 && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => copy(items.join("\n"), `ord_${o.id}`)}
-                        >
-                          {copied === `ord_${o.id}` ? "Đã chép" : `Copy (${items.length})`}
-                        </Button>
-                        {items.length > 2 && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => setExpandedOrders((prev) => ({ ...prev, [o.id]: !prev[o.id] }))}
-                          >
-                            {isExpanded ? "Thu gọn" : `Xem hết (${items.length} dòng)`}
-                          </Button>
-                        )}
-                      </>
-                    )}
-                    {o.status === "pending" && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={async () => {
-                          await fetch("/api/reseller/orders", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ action: "refresh", external_order_id: o.external_order_id }),
-                          });
-                          loadAll();
-                        }}
-                      >
-                        Tra cứu lại
-                      </Button>
-                    )}
-                    {o.status === "failed" && (
-                      <>
-                        {items.length > 0 && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={retryingOrderId === o.external_order_id}
-                            onClick={async () => {
-                              setRetryingOrderId(o.external_order_id);
-                              setStatusMsg("");
-                              try {
-                                const res = await fetch("/api/reseller/orders", {
+                          <code className="font-semibold">{o.external_order_id}</code>
+                          <span className="text-text-muted">
+                            <b>{o.sku_key}</b> x{o.quantity} · Shop mua: <b>{o.supplier_type || "-"}</b>
+                            {costChunks.length > 0 ? (
+                              <>
+                                {" · "}Thu vào:{" "}
+                                <b className="text-amber-400">
+                                  {costChunks.map((c) => `${c.supplierName}: ${Number(c.unitPrice || 0).toLocaleString("vi-VN")}đ×${c.quantity}`).join(" + ")}
+                                </b>
+                                {` (Tổng ${Number(o.cost_amount || 0).toLocaleString("vi-VN")}đ)`}
+                              </>
+                            ) : (
+                              o.cost_amount > 0 && ` · Thu vào: ${Number(o.cost_amount).toLocaleString("vi-VN")}đ`
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {items.length > 0 && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => copy(items.join("\n"), `ord_${o.id}`)}
+                              >
+                                {copied === `ord_${o.id}` ? "Đã chép" : `Copy (${items.length})`}
+                              </Button>
+                              {(!ordersCompact && items.length > 2) && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => setExpandedOrders((prev) => ({ ...prev, [o.id]: !prev[o.id] }))}
+                                >
+                                  {isExpanded ? "Thu gọn" : `Xem hết (${items.length} dòng)`}
+                                </Button>
+                              )}
+                            </>
+                          )}
+                          {o.status === "pending" && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={async () => {
+                                await fetch("/api/reseller/orders", {
                                   method: "POST",
                                   headers: { "Content-Type": "application/json" },
-                                  body: JSON.stringify({ action: "recover_to_manual", external_order_id: o.external_order_id }),
+                                  body: JSON.stringify({ action: "refresh", external_order_id: o.external_order_id }),
                                 });
-                                const data = await res.json();
-                                if (res.ok && data.ok) {
-                                  setStatusMsg(`✅ Đã chuyển ${data.added} dòng mua dở vào Kho thủ công của "${data.product?.sku_key}"!`);
-                                } else {
-                                  setStatusMsg(`❌ Lỗi thu hồi: ${data.error || "failed"}`);
-                                }
-                                await loadAll();
-                              } finally {
-                                setRetryingOrderId("");
-                              }
-                            }}
-                          >
-                            Lưu vào Kho tay
-                          </Button>
-                        )}
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={retryingOrderId === o.external_order_id}
-                          onClick={async () => {
-                            setRetryingOrderId(o.external_order_id);
-                            setStatusMsg("");
-                            try {
-                              const res = await fetch("/api/reseller/orders", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ action: "retry", external_order_id: o.external_order_id }),
-                              });
-                              const data = await res.json();
-                              if (res.ok && data.ok) {
-                                setStatusMsg(`✅ Đã làm lại đơn "${o.external_order_id}" thành công!`);
-                              } else {
-                                setStatusMsg(`❌ Làm lại đơn "${o.external_order_id}" thất bại: ${data.error || "Không đủ hàng/lỗi nguồn"}`);
-                              }
-                              await loadAll();
-                            } finally {
-                              setRetryingOrderId("");
-                            }
-                          }}
-                        >
-                          {retryingOrderId === o.external_order_id
-                            ? "Đang xử lý..."
-                            : items.length > 0 && items.length < o.quantity
-                              ? `Làm lại (thiếu ${o.quantity - items.length})`
-                              : "Làm lại đơn"}
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-                {o.meta?.timeoutWarning && o.status === "failed" && (
-                  <p className="text-[11px] text-red-400 font-medium">
-                    ⚠️ Lỗi Timeout mạng: Hãy vào tab &quot;Shop lấy hàng&quot; → bấm &quot;Đơn nguồn&quot; kiểm tra shop đã trừ tiền chưa trước khi bấm &quot;Làm lại&quot;!
-                  </p>
+                                loadAll();
+                              }}
+                            >
+                              Tra cứu lại
+                            </Button>
+                          )}
+                          {o.status === "failed" && (
+                            <>
+                              {items.length > 0 && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={retryingOrderId === o.external_order_id}
+                                  onClick={async () => {
+                                    setRetryingOrderId(o.external_order_id);
+                                    setStatusMsg("");
+                                    try {
+                                      const res = await fetch("/api/reseller/orders", {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ action: "recover_to_manual", external_order_id: o.external_order_id }),
+                                      });
+                                      const data = await res.json();
+                                      if (res.ok && data.ok) {
+                                        setStatusMsg(`✅ Đã chuyển ${data.added} dòng mua dở vào Kho thủ công của "${data.product?.sku_key}"!`);
+                                      } else {
+                                        setStatusMsg(`❌ Lỗi thu hồi: ${data.error || "failed"}`);
+                                      }
+                                      await loadAll();
+                                    } finally {
+                                      setRetryingOrderId("");
+                                    }
+                                  }}
+                                >
+                                  Lưu vào Kho tay
+                                </Button>
+                              )}
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={retryingOrderId === o.external_order_id}
+                                onClick={async () => {
+                                  setRetryingOrderId(o.external_order_id);
+                                  setStatusMsg("");
+                                  try {
+                                    const res = await fetch("/api/reseller/orders", {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ action: "retry", external_order_id: o.external_order_id }),
+                                    });
+                                    const data = await res.json();
+                                    if (res.ok && data.ok) {
+                                      setStatusMsg(`✅ Đã làm lại đơn "${o.external_order_id}" thành công!`);
+                                    } else {
+                                      setStatusMsg(`❌ Làm lại đơn "${o.external_order_id}" thất bại: ${data.error || "Không đủ hàng/lỗi nguồn"}`);
+                                    }
+                                    await loadAll();
+                                  } finally {
+                                    setRetryingOrderId("");
+                                  }
+                                }}
+                              >
+                                {retryingOrderId === o.external_order_id
+                                  ? "Đang xử lý..."
+                                  : items.length > 0 && items.length < o.quantity
+                                    ? `Làm lại (thiếu ${o.quantity - items.length})`
+                                    : "Làm lại đơn"}
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {o.meta?.timeoutWarning && o.status === "failed" && (
+                        <p className="text-[11px] text-red-400 font-medium">
+                          ⚠️ Lỗi Timeout mạng: Hãy vào tab &quot;Shop lấy hàng&quot; → bấm &quot;Đơn nguồn&quot; kiểm tra shop đã trừ tiền chưa trước khi bấm &quot;Làm lại&quot;!
+                        </p>
+                      )}
+                      {o.status === "failed" && items.length > 0 && (
+                        <p className="text-[11px] text-amber-400">
+                          ⚠️ Đã mua được trước {items.length}/{o.quantity} dòng và đang giữ lại — bấm &quot;Làm lại&quot; chỉ mua nốt {Math.max(1, o.quantity - items.length)} dòng thiếu, hoặc bấm &quot;Lưu vào Kho tay&quot; để bán lại cho khách sau.
+                        </p>
+                      )}
+                      {!ordersCompact && items.length > 0 && (
+                        <pre className="bg-sidebar/60 p-2 rounded overflow-x-auto max-h-64 overflow-y-auto text-[11px]">
+                          {isExpanded ? items.join("\n") : `${previewText}${items.length > 2 ? `\n... (+${items.length - 2} dòng nữa — bấm "Xem hết" để mở)` : ""}`}
+                        </pre>
+                      )}
+                      {o.error_message && <p className="text-red-500">Lỗi: {o.error_message}</p>}
+                    </div>
+                  );
+                })}
+                {filteredOrders.length === 0 && (
+                  <p className="text-sm text-text-muted">Chưa có đơn hàng nào khớp bộ lọc.</p>
                 )}
-                {o.status === "failed" && items.length > 0 && (
-                  <p className="text-[11px] text-amber-400">
-                    ⚠️ Đã mua được trước {items.length}/{o.quantity} dòng và đang giữ lại — bấm &quot;Làm lại&quot; chỉ mua nốt {Math.max(1, o.quantity - items.length)} dòng thiếu, hoặc bấm &quot;Lưu vào Kho tay&quot; để bán lại cho khách sau.
-                  </p>
-                )}
-                {items.length > 0 && (
-                  <pre className="bg-sidebar/60 p-2 rounded overflow-x-auto max-h-64 overflow-y-auto text-[11px]">
-                    {isExpanded ? items.join("\n") : `${previewText}${items.length > 2 ? `\n... (+${items.length - 2} dòng nữa — bấm "Xem hết" để mở)` : ""}`}
-                  </pre>
-                )}
-                {o.error_message && <p className="text-red-500">Lỗi: {o.error_message}</p>}
+                <PaginationBar
+                  total={filteredOrders.length}
+                  page={ordSafePage}
+                  pageSize={ordersPageSize}
+                  onPageChange={setOrdersPage}
+                  onPageSizeChange={setOrdersPageSize}
+                  pageSizeOptions={[10, 20, 50, 100]}
+                  unitLabel="đơn hàng"
+                />
               </div>
-                );
-              })}
-              {orders.length === 0 && <p className="text-sm text-text-muted">Chưa có đơn hàng nào.</p>}
-            </>
-          )}
+            );
+          })()}
         </Card>
-      )}
+        );
+      })()}
 
       {/* FOCUSED CREATE/EDIT PRODUCT MODAL */}
       <Modal
