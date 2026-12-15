@@ -110,6 +110,18 @@ export default function ResellerPage() {
   const [showDatammoModal, setShowDatammoModal] = useState(false);
   const [dmForm, setDmForm] = useState({ name: "", apiToken: "" });
 
+  // Product list display, sort & hide controls (persisted in localStorage)
+  const [prodSearch, setProdSearch] = useState("");
+  const [prodChannelFilter, setProdChannelFilter] = useState("all");
+  const [prodSort, setProdSort] = useState("custom"); // custom | newest | name | imported | active_first
+  const [customProdOrder, setCustomProdOrder] = useState([]);
+  const [compactCards, setCompactCards] = useState(false);
+  const [hideUrls, setHideUrls] = useState(false);
+  const [hideInactiveProds, setHideInactiveProds] = useState(false);
+  const [hiddenProdIds, setHiddenProdIds] = useState([]);
+  const [expandedCards, setExpandedCards] = useState({});
+  const [showHiddenSection, setShowHiddenSection] = useState(false);
+
   const sourcingSuppliers = suppliers.filter((s) => s.type !== "datammo");
 
   const openConfirmDelete = ({ title, message, onConfirm }) => {
@@ -128,8 +140,46 @@ export default function ResellerPage() {
   };
 
   useEffect(() => {
-    if (typeof window !== "undefined") setOrigin(window.location.origin);
+    if (typeof window !== "undefined") {
+      setOrigin(window.location.origin);
+      try {
+        const savedOrder = JSON.parse(localStorage.getItem("reseller_prod_order") || "[]");
+        if (Array.isArray(savedOrder)) setCustomProdOrder(savedOrder);
+        const savedHidden = JSON.parse(localStorage.getItem("reseller_hidden_prods") || "[]");
+        if (Array.isArray(savedHidden)) setHiddenProdIds(savedHidden);
+        if (localStorage.getItem("reseller_compact_cards") === "1") setCompactCards(true);
+        if (localStorage.getItem("reseller_hide_urls") === "1") setHideUrls(true);
+        if (localStorage.getItem("reseller_hide_inactive") === "1") setHideInactiveProds(true);
+        const savedSort = localStorage.getItem("reseller_prod_sort");
+        if (savedSort) setProdSort(savedSort);
+      } catch {}
+    }
   }, []);
+
+  const persistPref = (key, val) => {
+    try {
+      localStorage.setItem(key, typeof val === "string" ? val : JSON.stringify(val));
+    } catch {}
+  };
+
+  const moveProductOrder = (prodId, delta, currentIds) => {
+    const base = [...currentIds];
+    const idx = base.indexOf(prodId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= base.length) return;
+    const [moved] = base.splice(idx, 1);
+    base.splice(target, 0, moved);
+    setCustomProdOrder(base);
+    persistPref("reseller_prod_order", base);
+  };
+
+  const toggleHideProductCard = (prodId) => {
+    setHiddenProdIds((prev) => {
+      const next = prev.includes(prodId) ? prev.filter((id) => id !== prodId) : [...prev, prodId];
+      persistPref("reseller_hidden_prods", next);
+      return next;
+    });
+  };
 
   const loadAll = useCallback(async () => {
     try {
@@ -838,26 +888,105 @@ export default function ResellerPage() {
       {/* TAB 1: PRODUCTS (Clean full-width list + Modal edit) */}
       {tab === "products" && (
         <div className="space-y-4">
-          <Card className="p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Button size="sm" variant="primary" icon="add" onClick={openNewProductModal}>
-                Tạo sản phẩm bán mới
-              </Button>
-              <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>
-                Xem số dư các shop
-              </Button>
-              {allBalances &&
-                allBalances
-                  .filter((b) => b.type !== "datammo")
-                  .map((b) => (
-                    <Badge key={b.id} variant={b.ok ? "success" : "error"}>
-                      {b.name}: {b.ok ? `${Number(b.balance ?? 0).toLocaleString("vi-VN")} ${b.currency || ""}` : "Lỗi"}
-                    </Badge>
-                  ))}
+          <Card className="p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Button size="sm" variant="primary" icon="add" onClick={openNewProductModal}>
+                  Tạo sản phẩm bán mới
+                </Button>
+                <Button size="sm" variant="secondary" onClick={handleCheckAllBalances}>
+                  Xem số dư các shop
+                </Button>
+                {allBalances &&
+                  allBalances
+                    .filter((b) => b.type !== "datammo")
+                    .map((b) => (
+                      <Badge key={b.id} variant={b.ok ? "success" : "error"}>
+                        {b.name}: {b.ok ? `${Number(b.balance ?? 0).toLocaleString("vi-VN")} ${b.currency || ""}` : "Lỗi"}
+                      </Badge>
+                    ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Button
+                  size="sm"
+                  variant={compactCards ? "primary" : "ghost"}
+                  onClick={() => {
+                    const next = !compactCards;
+                    setCompactCards(next);
+                    persistPref("reseller_compact_cards", next ? "1" : "0");
+                  }}
+                >
+                  {compactCards ? "Đang thu gọn (Mở hết)" : "Thu gọn tất cả"}
+                </Button>
+                <label className="flex items-center gap-1.5 cursor-pointer select-none px-2 py-1 rounded border border-border bg-sidebar/40">
+                  <input
+                    type="checkbox"
+                    checked={hideUrls}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setHideUrls(next);
+                      persistPref("reseller_hide_urls", next ? "1" : "0");
+                    }}
+                  />
+                  Ẩn 2 URL
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer select-none px-2 py-1 rounded border border-border bg-sidebar/40">
+                  <input
+                    type="checkbox"
+                    checked={hideInactiveProds}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setHideInactiveProds(next);
+                      persistPref("reseller_hide_inactive", next ? "1" : "0");
+                    }}
+                  />
+                  Ẩn SP đang tắt
+                </label>
+              </div>
             </div>
-            <p className="text-xs text-text-muted">
-              Bấm <b>Chỉnh nguồn / Sửa</b> trên đúng sản phẩm cần chỉnh để không bị sửa nhầm.
-            </p>
+
+            {products.length > 0 && (() => {
+              const channels = Array.from(
+                new Set(products.map((p) => String(p.datammo_channel || "").trim()).filter(Boolean))
+              );
+              return (
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/50 text-xs">
+                  <Input
+                    value={prodSearch}
+                    onChange={(e) => setProdSearch(e.target.value)}
+                    placeholder="Tìm tên SP, mã SKU hoặc nick bán..."
+                    className="w-60 text-xs"
+                  />
+                  <select
+                    value={prodChannelFilter}
+                    onChange={(e) => setProdChannelFilter(e.target.value)}
+                    className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="all">Tất cả kênh bán</option>
+                    <option value="__shared__">Dùng chung (chưa gắn nick)</option>
+                    {channels.map((ch) => (
+                      <option key={`f_ch_${ch}`} value={ch}>
+                        Bán: {ch}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={prodSort}
+                    onChange={(e) => {
+                      setProdSort(e.target.value);
+                      persistPref("reseller_prod_sort", e.target.value);
+                    }}
+                    className="rounded-lg border border-border bg-bg-secondary px-2.5 py-1.5 text-xs"
+                  >
+                    <option value="custom">Sắp xếp: Thứ tự tùy chỉnh (↑/↓)</option>
+                    <option value="newest">Sắp xếp: Mới nhất</option>
+                    <option value="active_first">Sắp xếp: Đang bán lên đầu</option>
+                    <option value="imported">Sắp xếp: Nhập nhiều nhất</option>
+                    <option value="name">Sắp xếp: Tên A → Z</option>
+                  </select>
+                </div>
+              );
+            })()}
           </Card>
 
           {products.length === 0 ? (
@@ -867,249 +996,321 @@ export default function ResellerPage() {
               </p>
               <Button size="sm" onClick={openNewProductModal}>+ Tạo sản phẩm đầu tiên</Button>
             </Card>
-          ) : (
-            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-              {products.map((p) => {
-                const stockUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
-                const buyUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
-                const check = stockCheckResult[p.sku_key];
-                const ruleList = Array.isArray(p.source_priority) ? p.source_priority : [];
-                const skuOrders = orders.filter((o) => o.sku_key === p.sku_key && (o.status === "completed" || Number(o.cost_amount || 0) > 0));
-                const skuImportTotalQty = skuOrders.reduce((s, o) => s + (Array.isArray(o.delivered_items) && o.delivered_items.length > 0 ? o.delivered_items.length : Number(o.quantity || 0)), 0);
-                const skuImportTotalCost = skuOrders.reduce((s, o) => s + Number(o.cost_amount || 0), 0);
-                const shopTotalsMap = new Map();
-                skuOrders.forEach((o) => {
-                  const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
-                  if (chunks.length > 0) {
-                    chunks.forEach((c) => {
-                      const prev = shopTotalsMap.get(c.supplierName) || { qty: 0, cost: 0 };
-                      shopTotalsMap.set(c.supplierName, { qty: prev.qty + Number(c.quantity || 0), cost: prev.cost + Number(c.totalCost || 0) });
-                    });
-                  } else {
-                    const sName = o.supplier_type || "-";
-                    const prev = shopTotalsMap.get(sName) || { qty: 0, cost: 0 };
-                    shopTotalsMap.set(sName, { qty: prev.qty + Number(o.quantity || 0), cost: prev.cost + Number(o.cost_amount || 0) });
-                  }
-                });
-                const shopTotals = Array.from(shopTotalsMap.entries());
-                return (
-                  <Card key={p.id} className={`p-4 space-y-3 ${!p.active ? "opacity-70" : ""}`}>
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-base">{p.name}</span>
-                          <Badge variant={p.active ? "success" : "default"}>
-                            {p.active ? "Đang bán" : "Tạm tắt"}
+          ) : (() => {
+            const importCountBySku = new Map();
+            orders.forEach((o) => {
+              if (o.status === "completed" || Number(o.cost_amount || 0) > 0) {
+                const cnt = Array.isArray(o.delivered_items) && o.delivered_items.length > 0 ? o.delivered_items.length : Number(o.quantity || 0);
+                importCountBySku.set(o.sku_key, (importCountBySku.get(o.sku_key) || 0) + cnt);
+              }
+            });
+
+            const pKw = prodSearch.trim().toLowerCase();
+            const filteredProds = products.filter((p) => {
+              if (hideInactiveProds && !p.active) return false;
+              if (prodChannelFilter === "__shared__" && p.datammo_channel) return false;
+              if (prodChannelFilter !== "all" && prodChannelFilter !== "__shared__" && p.datammo_channel !== prodChannelFilter) return false;
+              if (!pKw) return true;
+              return (
+                String(p.name || "").toLowerCase().includes(pKw) ||
+                String(p.sku_key || "").toLowerCase().includes(pKw) ||
+                String(p.datammo_channel || "").toLowerCase().includes(pKw)
+              );
+            });
+
+            const orderRank = new Map(customProdOrder.map((id, i) => [id, i]));
+            const sortedProds = [...filteredProds].sort((a, b) => {
+              if (prodSort === "name") return String(a.name || "").localeCompare(String(b.name || ""), "vi");
+              if (prodSort === "imported") return (importCountBySku.get(b.sku_key) || 0) - (importCountBySku.get(a.sku_key) || 0);
+              if (prodSort === "active_first") {
+                if (a.active !== b.active) return a.active ? -1 : 1;
+              }
+              if (prodSort === "custom") {
+                const ra = orderRank.has(a.id) ? orderRank.get(a.id) : 99999;
+                const rb = orderRank.has(b.id) ? orderRank.get(b.id) : 99999;
+                if (ra !== rb) return ra - rb;
+              }
+              return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+            });
+
+            const visibleProds = sortedProds.filter((p) => !hiddenProdIds.includes(p.id));
+            const hiddenList = sortedProds.filter((p) => hiddenProdIds.includes(p.id));
+            const visibleIds = visibleProds.map((p) => p.id);
+
+            const renderProductCard = (p, pIdx, isHiddenView = false) => {
+              const stockUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}`;
+              const buyUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
+              const check = stockCheckResult[p.sku_key];
+              const ruleList = Array.isArray(p.source_priority) ? p.source_priority : [];
+              const skuOrders = orders.filter((o) => o.sku_key === p.sku_key && (o.status === "completed" || Number(o.cost_amount || 0) > 0));
+              const skuImportTotalQty = skuOrders.reduce((s, o) => s + (Array.isArray(o.delivered_items) && o.delivered_items.length > 0 ? o.delivered_items.length : Number(o.quantity || 0)), 0);
+              const skuImportTotalCost = skuOrders.reduce((s, o) => s + Number(o.cost_amount || 0), 0);
+              const shopTotalsMap = new Map();
+              skuOrders.forEach((o) => {
+                const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
+                if (chunks.length > 0) {
+                  chunks.forEach((c) => {
+                    const prev = shopTotalsMap.get(c.supplierName) || { qty: 0, cost: 0 };
+                    shopTotalsMap.set(c.supplierName, { qty: prev.qty + Number(c.quantity || 0), cost: prev.cost + Number(c.totalCost || 0) });
+                  });
+                } else {
+                  const sName = o.supplier_type || "-";
+                  const prev = shopTotalsMap.get(sName) || { qty: 0, cost: 0 };
+                  shopTotalsMap.set(sName, { qty: prev.qty + Number(o.quantity || 0), cost: prev.cost + Number(o.cost_amount || 0) });
+                }
+              });
+              const shopTotals = Array.from(shopTotalsMap.entries());
+              const isCardCompact = compactCards && !expandedCards[p.id];
+              return (
+                <Card key={p.id} className={`p-4 space-y-3 ${!p.active ? "opacity-70" : ""}`}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-base">{p.name}</span>
+                        <Badge variant={p.active ? "success" : "default"}>
+                          {p.active ? "Đang bán" : "Tạm tắt"}
+                        </Badge>
+                        {p.datammo_channel && (
+                          <Badge variant="info">
+                            Bán: {p.datammo_channel}
                           </Badge>
-                          {p.datammo_channel && (
-                            <Badge variant="info">
-                              Bán: {p.datammo_channel}
-                            </Badge>
-                          )}
-                          <code className="text-xs px-2 py-0.5 rounded bg-sidebar">{p.sku_key}</code>
-                        </div>
-                        <p className="text-xs text-text-muted mt-1">
-                          Kho tay: <b>{Number(p.manual_stock || 0).toLocaleString("vi-VN")}</b> · Nguồn: <b>{ruleList.length}</b>
-                          {" · "}
-                          {p.routing_mode === "cheapest" ? (
-                            <span className="text-emerald-400 font-medium">Giá rẻ nhất mọi Shop (Kho tay #1)</span>
-                          ) : (
-                            <span>Theo thứ tự Shop (cùng shop lấy rẻ nhất)</span>
-                          )}
-                          {Number(p.max_import_price || 0) > 0 && (
-                            <span className="text-amber-400"> · Giá trần: ≤ {Number(p.max_import_price).toLocaleString("vi-VN")}đ</span>
-                          )}
-                          {p.selling_price > 0 && ` · Giá bán: ${Number(p.selling_price).toLocaleString("vi-VN")}đ`}
-                        </p>
-                        {skuOrders.length > 0 && (
-                          <div className="text-[11px] text-text-muted mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span>
-                              Tổng đã nhập: <b className="text-text-primary">{skuImportTotalQty}</b> cái ({skuOrders.length} đơn) ·{" "}
-                              <b className="text-amber-400">{skuImportTotalCost.toLocaleString("vi-VN")}đ</b>
-                            </span>
-                            {shopTotals.map(([sName, st]) => (
-                              <span key={`${p.id}_tot_${sName}`} className="px-1.5 py-0.2 rounded bg-sidebar/80 border border-border/50">
-                                {sName}: {st.qty} ({st.cost.toLocaleString("vi-VN")}đ)
-                              </span>
-                            ))}
-                          </div>
                         )}
+                        <code className="text-xs px-2 py-0.5 rounded bg-sidebar">{p.sku_key}</code>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <Button size="sm" variant="secondary" onClick={() => handleCheckStock(p.sku_key)}>
-                          Check tồn
-                        </Button>
-                        <Button size="sm" variant="primary" onClick={() => openEditProductModal(p)}>
-                          Chỉnh nguồn / Sửa
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setCostHistorySearch(p.sku_key);
-                            setOrdersSubTab("cost_history");
-                            setTab("orders");
-                          }}
-                          title="Xem lịch sử giá thu vào và tổng tiền nhập của riêng sản phẩm này"
-                        >
-                          Lịch sử nhập ({skuImportTotalQty})
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setSelectedProductId(p.id);
-                            setTab("stock");
-                          }}
-                        >
-                          Kho tay
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setCostHistorySearch(p.sku_key);
-                            setOrdersSubTab("cost_history");
-                            setTab("orders");
-                          }}
-                          title="Xem lịch sử giá thu vào và tổng tiền nhập của riêng sản phẩm này"
-                        >
-                          Lịch sử nhập ({skuImportTotalQty})
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            const clonedRules = Array.isArray(p.source_priority) ? p.source_priority : [{ type: "manual" }];
-                            setProdForm({
-                              id: "",
-                              name: `${p.name} (Nick 2)`,
-                              sku_key: makeSlugSku(p.sku_key),
-                              category: p.category || "",
-                              selling_price: p.selling_price || 0,
-                              routing_mode: p.routing_mode || "priority",
-                              max_import_price: Number(p.max_import_price || 0) > 0 ? Number(p.max_import_price) : "",
-                              datammo_product_id: "",
-                              datammo_variant_id: "",
-                              datammo_channel: "",
-                              response_format: p.response_format || "taphoammo",
-                              sourceRules: clonedRules,
-                              sourceRulesJson: JSON.stringify(clonedRules, null, 2),
-                            });
-                            setShowAdvancedProd(false);
-                            setShowJsonEditor(false);
-                            setPickerSupId("manual");
-                            setShowProdModal(true);
-                          }}
-                          title="Nhân bản bộ shop lấy hàng này sang nick DataMMO khác"
-                        >
-                          Nhân bản
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => handleToggleProductActive(p)}
-                        >
-                          {p.active ? "Tắt" : "Bật"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() =>
-                            openConfirmDelete({
-                              title: "Xác nhận xóa sản phẩm",
-                              message: `Bạn có chắc muốn xóa sản phẩm "${p.name}" (key: ${p.sku_key})? Kho thủ công của sản phẩm này cũng sẽ bị xóa.`,
-                              onConfirm: async () => {
-                                await fetch(`/api/reseller/products?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
-                                await loadAll();
-                              },
-                            })
-                          }
-                        >
-                          Xóa
-                        </Button>
-                      </div>
-                    </div>
-
-                    {ruleList.length > 0 && (() => {
-                      const shopGroups = groupRulesByShop(ruleList);
-                      let shopBadgeNo = 0;
-                      return (
-                        <div className="flex flex-wrap gap-1.5 text-[11px]">
-                          {shopGroups.map((grp) => {
-                            const allDisabled = grp.items.every(({ rule }) => rule?.disabled === true || rule?.enabled === false);
-                            const labelPrefix = grp.isManual ? "Thủ công" : `Shop #${++shopBadgeNo}`;
-                            const activeCount = grp.items.filter(({ rule }) => !(rule?.disabled === true || rule?.enabled === false)).length;
-                            const caps = grp.items.map(({ rule }) => Number(rule?.maxPrice || 0)).filter((v) => v > 0);
-                            return (
-                              <span
-                                key={`${p.id}_grp_${grp.key}`}
-                                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-border bg-sidebar/60 ${
-                                  allDisabled ? "opacity-55 border-dashed" : ""
-                                }`}
-                              >
-                                <b>{labelPrefix}</b>
-                                <span className={allDisabled ? "line-through" : ""}>
-                                  {grp.isManual ? "Kho thủ công" : grp.shopName}
-                                  {!grp.isManual && grp.items.length > 1 ? ` (${activeCount}/${grp.items.length} mã · rẻ nhất trước)` : ""}
-                                </span>
-                                {caps.length > 0 && (
-                                  <span className="text-amber-400">(≤ {Math.min(...caps).toLocaleString("vi-VN")}đ)</span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleCardShopGroup(p, grp.key)}
-                                  title={allDisabled ? "Bật lại shop này" : "Tạm tắt cả shop này mà không xóa"}
-                                  className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium border ${
-                                    allDisabled
-                                      ? "border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
-                                      : "border-green-500/30 text-green-400 hover:bg-green-500/10"
-                                  }`}
-                                >
-                                  {allDisabled ? "Đang tắt · Bật" : "Bật"}
-                                </button>
-                              </span>
-                            );
-                          })}
-                        </div>
-                      );
-                    })()}
-
-                    {check && (
-                      <div className="text-xs p-2 rounded bg-sidebar/60 border border-border space-y-1">
-                        <div>
-                          Tổng tồn gửi DataMMO: <b className="text-green-500">{check.stock}</b>
-                        </div>
-                        {check.allExternalOverPrice && (
-                          <div className="text-[11px] text-amber-400 font-medium">
-                            ⚠️ Tất cả shop ngoài đều vượt giá trần — đã tự đưa tồn các shop về 0 và gửi cảnh báo Telegram.
-                          </div>
+                      <p className="text-xs text-text-muted mt-1">
+                        Kho tay: <b>{Number(p.manual_stock || 0).toLocaleString("vi-VN")}</b> · Nguồn: <b>{ruleList.length}</b>
+                        {" · "}
+                        {p.routing_mode === "cheapest" ? (
+                          <span className="text-emerald-400 font-medium">Giá rẻ nhất mọi Shop (Kho tay #1)</span>
+                        ) : (
+                          <span>Theo thứ tự Shop (cùng shop lấy rẻ nhất)</span>
                         )}
-                        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
-                          {(check.breakdown || []).map((b, bIdx) => (
-                            <span key={`${p.id}_chk_${bIdx}`}>
-                              <b>{b.supplierName}</b>: <b className="text-text-primary">{b.stock}</b>
-                              {b.unitPrice > 0 && ` (${Number(b.unitPrice).toLocaleString("vi-VN")}đ)`}
-                              {b.disabled && <span className="text-text-muted"> (Đang tạm tắt)</span>}
-                              {b.overMaxPrice && (
-                                <span className="text-red-400">
-                                  {" "}
-                                  (shop còn {b.rawStock}, vượt trần {Number(b.maxPrice || 0).toLocaleString("vi-VN")}đ)
-                                </span>
-                              )}
-                              {b.cappedByBalance && !b.overMaxPrice && (
-                                <span className="text-amber-500">
-                                  {" "}
-                                  (shop còn {b.rawStock}, ví {b.sharedWalletDepleted ? "còn lại " : ""}{Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
-                                </span>
-                              )}
-                              {b.error && !b.overMaxPrice && !b.disabled ? <span className="text-red-500"> ({b.error})</span> : ""}
+                        {Number(p.max_import_price || 0) > 0 && (
+                          <span className="text-amber-400"> · Giá trần: ≤ {Number(p.max_import_price).toLocaleString("vi-VN")}đ</span>
+                        )}
+                        {p.selling_price > 0 && ` · Giá bán: ${Number(p.selling_price).toLocaleString("vi-VN")}đ`}
+                      </p>
+                      {skuOrders.length > 0 && (
+                        <div className="text-[11px] text-text-muted mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>
+                            Tổng đã nhập: <b className="text-text-primary">{skuImportTotalQty}</b> cái ({skuOrders.length} đơn) ·{" "}
+                            <b className="text-amber-400">{skuImportTotalCost.toLocaleString("vi-VN")}đ</b>
+                          </span>
+                          {!isCardCompact && shopTotals.map(([sName, st]) => (
+                            <span key={`${p.id}_tot_${sName}`} className="px-1.5 py-0.2 rounded bg-sidebar/80 border border-border/50">
+                              {sName}: {st.qty} ({st.cost.toLocaleString("vi-VN")}đ)
                             </span>
                           ))}
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {!isHiddenView && prodSort === "custom" && visibleProds.length > 1 && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={pIdx === 0}
+                            onClick={() => moveProductOrder(p.id, -1, visibleIds)}
+                            title="Đưa lên trước"
+                          >
+                            ↑
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={pIdx === visibleProds.length - 1}
+                            onClick={() => moveProductOrder(p.id, 1, visibleIds)}
+                            title="Đưa xuống sau"
+                          >
+                            ↓
+                          </Button>
+                        </>
+                      )}
+                      {compactCards && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setExpandedCards((prev) => ({ ...prev, [p.id]: !prev[p.id] }))}
+                        >
+                          {expandedCards[p.id] ? "Thu gọn" : "Chi tiết"}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="secondary" onClick={() => handleCheckStock(p.sku_key)}>
+                        Check tồn
+                      </Button>
+                      <Button size="sm" variant="primary" onClick={() => openEditProductModal(p)}>
+                        Chỉnh nguồn / Sửa
+                      </Button>
+                      {!isCardCompact && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setSelectedProductId(p.id);
+                              setTab("stock");
+                            }}
+                          >
+                            Kho tay
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setCostHistorySearch(p.sku_key);
+                              setOrdersSubTab("cost_history");
+                              setTab("orders");
+                            }}
+                            title="Xem lịch sử giá thu vào và tổng tiền nhập của riêng sản phẩm này"
+                          >
+                            Lịch sử nhập ({skuImportTotalQty})
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              const clonedRules = Array.isArray(p.source_priority) ? p.source_priority : [{ type: "manual" }];
+                              setProdForm({
+                                id: "",
+                                name: `${p.name} (Nick 2)`,
+                                sku_key: makeSlugSku(p.sku_key),
+                                category: p.category || "",
+                                selling_price: p.selling_price || 0,
+                                routing_mode: p.routing_mode || "priority",
+                                max_import_price: Number(p.max_import_price || 0) > 0 ? Number(p.max_import_price) : "",
+                                datammo_product_id: "",
+                                datammo_variant_id: "",
+                                datammo_channel: "",
+                                response_format: p.response_format || "taphoammo",
+                                sourceRules: clonedRules,
+                                sourceRulesJson: JSON.stringify(clonedRules, null, 2),
+                              });
+                              setShowAdvancedProd(false);
+                              setShowJsonEditor(false);
+                              setPickerSupId("manual");
+                              setShowProdModal(true);
+                            }}
+                            title="Nhân bản bộ shop lấy hàng này sang nick DataMMO khác"
+                          >
+                            Nhân bản
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleToggleProductActive(p)}
+                          >
+                            {p.active ? "Tắt" : "Bật"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => toggleHideProductCard(p.id)}
+                            title={isHiddenView ? "Hiện lại sản phẩm lên danh sách chính" : "Tạm ẩn card này cho gọn màn hình"}
+                          >
+                            {isHiddenView ? "Hiện lại" : "Ẩn"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              openConfirmDelete({
+                                title: "Xác nhận xóa sản phẩm",
+                                message: `Bạn có chắc muốn xóa sản phẩm "${p.name}" (key: ${p.sku_key})? Kho thủ công của sản phẩm này cũng sẽ bị xóa.`,
+                                onConfirm: async () => {
+                                  await fetch(`/api/reseller/products?id=${encodeURIComponent(p.id)}`, { method: "DELETE" });
+                                  await loadAll();
+                                },
+                              })
+                            }
+                          >
+                            Xóa
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
 
+                  {!isCardCompact && ruleList.length > 0 && (() => {
+                    const shopGroups = groupRulesByShop(ruleList);
+                    let shopBadgeNo = 0;
+                    return (
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        {shopGroups.map((grp) => {
+                          const allDisabled = grp.items.every(({ rule }) => rule?.disabled === true || rule?.enabled === false);
+                          const labelPrefix = grp.isManual ? "Thủ công" : `Shop #${++shopBadgeNo}`;
+                          const activeCount = grp.items.filter(({ rule }) => !(rule?.disabled === true || rule?.enabled === false)).length;
+                          const caps = grp.items.map(({ rule }) => Number(rule?.maxPrice || 0)).filter((v) => v > 0);
+                          return (
+                            <span
+                              key={`${p.id}_grp_${grp.key}`}
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-border bg-sidebar/60 ${
+                                allDisabled ? "opacity-55 border-dashed" : ""
+                              }`}
+                            >
+                              <b>{labelPrefix}</b>
+                              <span className={allDisabled ? "line-through" : ""}>
+                                {grp.isManual ? "Kho thủ công" : grp.shopName}
+                                {!grp.isManual && grp.items.length > 1 ? ` (${activeCount}/${grp.items.length} mã · rẻ nhất trước)` : ""}
+                              </span>
+                              {caps.length > 0 && (
+                                <span className="text-amber-400">(≤ {Math.min(...caps).toLocaleString("vi-VN")}đ)</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCardShopGroup(p, grp.key)}
+                                title={allDisabled ? "Bật lại shop này" : "Tạm tắt cả shop này mà không xóa"}
+                                className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium border ${
+                                  allDisabled
+                                    ? "border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+                                    : "border-green-500/30 text-green-400 hover:bg-green-500/10"
+                                }`}
+                              >
+                                {allDisabled ? "Đang tắt · Bật" : "Bật"}
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
+                  {check && (
+                    <div className="text-xs p-2 rounded bg-sidebar/60 border border-border space-y-1">
+                      <div>
+                        Tổng tồn gửi DataMMO: <b className="text-green-500">{check.stock}</b>
+                      </div>
+                      {check.allExternalOverPrice && (
+                        <div className="text-[11px] text-amber-400 font-medium">
+                          ⚠️ Tất cả shop ngoài đều vượt giá trần — đã tự đưa tồn các shop về 0 và gửi cảnh báo Telegram.
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-text-muted">
+                        {(check.breakdown || []).map((b, bIdx) => (
+                          <span key={`${p.id}_chk_${bIdx}`}>
+                            <b>{b.supplierName}</b>: <b className="text-text-primary">{b.stock}</b>
+                            {b.unitPrice > 0 && ` (${Number(b.unitPrice).toLocaleString("vi-VN")}đ)`}
+                            {b.disabled && <span className="text-text-muted"> (Đang tạm tắt)</span>}
+                            {b.overMaxPrice && (
+                              <span className="text-red-400">
+                                {" "}
+                                (shop còn {b.rawStock}, vượt trần {Number(b.maxPrice || 0).toLocaleString("vi-VN")}đ)
+                              </span>
+                            )}
+                            {b.cappedByBalance && !b.overMaxPrice && (
+                              <span className="text-amber-500">
+                                {" "}
+                                (shop còn {b.rawStock}, ví {b.sharedWalletDepleted ? "còn lại " : ""}{Number(b.balance ?? 0).toLocaleString("vi-VN")}/{Number(b.unitPrice ?? 0).toLocaleString("vi-VN")} {b.currency || ""})
+                              </span>
+                            )}
+                            {b.error && !b.overMaxPrice && !b.disabled ? <span className="text-red-500"> ({b.error})</span> : ""}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {!isCardCompact && !hideUrls && (
                     <div className="space-y-1.5 text-xs pt-1 border-t border-border/40">
                       <div className="flex items-center gap-2">
                         <span className="w-32 shrink-0 text-text-muted">URL Tồn kho:</span>
@@ -1126,11 +1327,44 @@ export default function ResellerPage() {
                         </Button>
                       </div>
                     </div>
+                  )}
+                </Card>
+              );
+            };
+
+            return (
+              <div className="space-y-4">
+                {visibleProds.length === 0 ? (
+                  <Card className="p-6 text-center text-sm text-text-muted">
+                    Không có sản phẩm nào đang hiển thị khớp bộ lọc.
                   </Card>
-                );
-              })}
-            </div>
-          )}
+                ) : (
+                  <div className={`grid gap-4 ${compactCards ? "grid-cols-1" : "grid-cols-1 xl:grid-cols-2"}`}>
+                    {visibleProds.map((p, idx) => renderProductCard(p, idx, false))}
+                  </div>
+                )}
+
+                {hiddenList.length > 0 && (
+                  <div className="border-t border-border/50 pt-3 space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowHiddenSection((v) => !v)}
+                      className="text-xs text-text-muted hover:text-text-primary underline"
+                    >
+                      {showHiddenSection
+                        ? `▾ Ẩn nhóm sản phẩm đã giấu (${hiddenList.length})`
+                        : `▸ Có ${hiddenList.length} sản phẩm đang tạm ẩn — bấm để xem hoặc hiện lại`}
+                    </button>
+                    {showHiddenSection && (
+                      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4 opacity-80">
+                        {hiddenList.map((p, idx) => renderProductCard(p, idx, true))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
