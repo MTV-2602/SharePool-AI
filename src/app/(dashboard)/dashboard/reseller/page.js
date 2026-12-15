@@ -2214,8 +2214,10 @@ export default function ResellerPage() {
               ])
             );
 
-            // Compute breakdown BEFORE channel/shop filter so user can always click any shop or DataMMO acc pill quickly
-            const baseSearched = rows.filter((r) => {
+            const filtered = rows.filter((r) => {
+              if (costChannelFilter === "__shared__" && r.datammoChannel) return false;
+              if (costChannelFilter !== "all" && costChannelFilter !== "__shared__" && r.datammoChannel !== costChannelFilter) return false;
+              if (costShopFilter !== "all" && r.supplierName !== costShopFilter) return false;
               if (!kw) return true;
               return (
                 String(r.sku_key || "").toLowerCase().includes(kw) ||
@@ -2226,36 +2228,9 @@ export default function ResellerPage() {
               );
             });
 
-            const filtered = baseSearched.filter((r) => {
-              if (costChannelFilter === "__shared__" && r.datammoChannel) return false;
-              if (costChannelFilter !== "all" && costChannelFilter !== "__shared__" && r.datammoChannel !== costChannelFilter) return false;
-              if (costShopFilter !== "all" && r.supplierName !== costShopFilter) return false;
-              return true;
-            });
-
             const sumQty = filtered.reduce((s, r) => s + r.quantity, 0);
             const sumCost = filtered.reduce((s, r) => s + r.totalCost, 0);
             const avgUnit = sumQty > 0 ? Math.round(sumCost / sumQty) : 0;
-
-            const byChannelSummary = new Map();
-            const byShopSummary = new Map();
-            baseSearched.forEach((r) => {
-              const matchesShop = costShopFilter === "all" || r.supplierName === costShopFilter;
-              if (matchesShop) {
-                const chKey = r.datammoChannel || "__shared__";
-                const prevCh = byChannelSummary.get(chKey) || { qty: 0, cost: 0 };
-                byChannelSummary.set(chKey, { qty: prevCh.qty + r.quantity, cost: prevCh.cost + r.totalCost });
-              }
-
-              const matchesChannel =
-                costChannelFilter === "all" ||
-                (costChannelFilter === "__shared__" ? !r.datammoChannel : r.datammoChannel === costChannelFilter);
-              if (matchesChannel) {
-                const shKey = r.supplierName || "-";
-                const prevSh = byShopSummary.get(shKey) || { qty: 0, cost: 0 };
-                byShopSummary.set(shKey, { qty: prevSh.qty + r.quantity, cost: prevSh.cost + r.totalCost });
-              }
-            });
 
             const costTotalPages = Math.max(1, Math.ceil(filtered.length / costPageSize));
             const costSafePage = Math.min(Math.max(1, costPage), costTotalPages);
@@ -2379,72 +2354,17 @@ export default function ResellerPage() {
                   </div>
                 </div>
 
-                {/* Totals + breakdown by DataMMO Selling Account AND by Sourcing Shop */}
-                <div className="p-3 rounded-lg border border-border bg-sidebar/50 space-y-2 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-4">
-                      <span>
-                        Tổng SL đã nhập: <b className="text-primary text-sm">{sumQty.toLocaleString("vi-VN")}</b> cái
-                      </span>
-                      <span>
-                        Tổng tiền thu vào: <b className="text-amber-400 text-sm">{sumCost.toLocaleString("vi-VN")}đ</b>
-                      </span>
-                      <span>
-                        Đơn giá TB: <b>{avgUnit.toLocaleString("vi-VN")}đ</b>/cái
-                      </span>
-                    </div>
-                  </div>
-                  {byChannelSummary.size > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-border/40">
-                      <span className="text-[11px] text-text-muted">Theo acc bán DataMMO:</span>
-                      {Array.from(byChannelSummary.entries()).map(([chKey, st]) => {
-                        const label = chKey === "__shared__" ? "Chưa gán acc" : chKey;
-                        const active = costChannelFilter === chKey;
-                        return (
-                          <button
-                            key={`sum_ch_${chKey}`}
-                            type="button"
-                            onClick={() => {
-                              setCostChannelFilter(active ? "all" : chKey);
-                              setCostPage(1);
-                            }}
-                            className={`px-2 py-0.5 rounded border text-[11px] transition ${
-                              active
-                                ? "border-primary bg-primary/15 text-primary font-semibold"
-                                : "border-border bg-bg-secondary hover:border-primary/50"
-                            }`}
-                          >
-                            Sàn <b>{label}</b>: {st.qty} cái · <span className="text-amber-400">{st.cost.toLocaleString("vi-VN")}đ</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {byShopSummary.size > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] text-text-muted">Theo shop mua vào:</span>
-                      {Array.from(byShopSummary.entries()).map(([sName, st]) => {
-                        const active = costShopFilter === sName;
-                        return (
-                          <button
-                            key={`sum_shop_${sName}`}
-                            type="button"
-                            onClick={() => {
-                              setCostShopFilter(active ? "all" : sName);
-                              setCostPage(1);
-                            }}
-                            className={`px-2 py-0.5 rounded border text-[11px] transition ${
-                              active
-                                ? "border-primary bg-primary/15 text-primary font-semibold"
-                                : "border-border bg-bg-secondary hover:border-primary/50"
-                            }`}
-                          >
-                            Mua <b>{sName}</b>: {st.qty} cái · <span className="text-amber-400">{st.cost.toLocaleString("vi-VN")}đ</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                {/* Totals summary for active filters */}
+                <div className="p-3 rounded-lg border border-border bg-sidebar/50 flex flex-wrap items-center gap-4 text-xs">
+                  <span>
+                    Tổng SL đã nhập: <b className="text-primary text-sm">{sumQty.toLocaleString("vi-VN")}</b> cái
+                  </span>
+                  <span>
+                    Tổng tiền thu vào: <b className="text-amber-400 text-sm">{sumCost.toLocaleString("vi-VN")}đ</b>
+                  </span>
+                  <span>
+                    Đơn giá TB: <b>{avgUnit.toLocaleString("vi-VN")}đ</b>/cái
+                  </span>
                 </div>
 
                 {filtered.length === 0 ? (
