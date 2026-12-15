@@ -104,6 +104,7 @@ export default function ResellerPage() {
   const [retryingOrderId, setRetryingOrderId] = useState("");
   const [ordersSubTab, setOrdersSubTab] = useState("orders"); // orders | cost_history
   const [costHistorySearch, setCostHistorySearch] = useState("");
+  const [costDateFilter, setCostDateFilter] = useState("all"); // all | today | 7d | 30d
   // DataMMO Selling Channels (Nơi bán — strictly separate from Shop lấy hàng)
   const [datammoAccounts, setDatammoAccounts] = useState([]);
   const [showDatammoModal, setShowDatammoModal] = useState(false);
@@ -135,7 +136,7 @@ export default function ResellerPage() {
       const [supRes, prodRes, ordRes] = await Promise.all([
         fetch("/api/reseller/suppliers", { cache: "no-store" }),
         fetch("/api/reseller/products", { cache: "no-store" }),
-        fetch("/api/reseller/orders?limit=50", { cache: "no-store" }),
+        fetch("/api/reseller/orders?limit=500", { cache: "no-store" }),
       ]);
       const [supData, prodData, ordData] = await Promise.all([
         supRes.json(),
@@ -873,6 +874,24 @@ export default function ResellerPage() {
                 const buyUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
                 const check = stockCheckResult[p.sku_key];
                 const ruleList = Array.isArray(p.source_priority) ? p.source_priority : [];
+                const skuOrders = orders.filter((o) => o.sku_key === p.sku_key && (o.status === "completed" || Number(o.cost_amount || 0) > 0));
+                const skuImportTotalQty = skuOrders.reduce((s, o) => s + (Array.isArray(o.delivered_items) && o.delivered_items.length > 0 ? o.delivered_items.length : Number(o.quantity || 0)), 0);
+                const skuImportTotalCost = skuOrders.reduce((s, o) => s + Number(o.cost_amount || 0), 0);
+                const shopTotalsMap = new Map();
+                skuOrders.forEach((o) => {
+                  const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
+                  if (chunks.length > 0) {
+                    chunks.forEach((c) => {
+                      const prev = shopTotalsMap.get(c.supplierName) || { qty: 0, cost: 0 };
+                      shopTotalsMap.set(c.supplierName, { qty: prev.qty + Number(c.quantity || 0), cost: prev.cost + Number(c.totalCost || 0) });
+                    });
+                  } else {
+                    const sName = o.supplier_type || "-";
+                    const prev = shopTotalsMap.get(sName) || { qty: 0, cost: 0 };
+                    shopTotalsMap.set(sName, { qty: prev.qty + Number(o.quantity || 0), cost: prev.cost + Number(o.cost_amount || 0) });
+                  }
+                });
+                const shopTotals = Array.from(shopTotalsMap.entries());
                 return (
                   <Card key={p.id} className={`p-4 space-y-3 ${!p.active ? "opacity-70" : ""}`}>
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -902,6 +921,19 @@ export default function ResellerPage() {
                           )}
                           {p.selling_price > 0 && ` · Giá bán: ${Number(p.selling_price).toLocaleString("vi-VN")}đ`}
                         </p>
+                        {skuOrders.length > 0 && (
+                          <div className="text-[11px] text-text-muted mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>
+                              Tổng đã nhập: <b className="text-text-primary">{skuImportTotalQty}</b> cái ({skuOrders.length} đơn) ·{" "}
+                              <b className="text-amber-400">{skuImportTotalCost.toLocaleString("vi-VN")}đ</b>
+                            </span>
+                            {shopTotals.map(([sName, st]) => (
+                              <span key={`${p.id}_tot_${sName}`} className="px-1.5 py-0.2 rounded bg-sidebar/80 border border-border/50">
+                                {sName}: {st.qty} ({st.cost.toLocaleString("vi-VN")}đ)
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         <Button size="sm" variant="secondary" onClick={() => handleCheckStock(p.sku_key)}>
@@ -914,11 +946,35 @@ export default function ResellerPage() {
                           size="sm"
                           variant="ghost"
                           onClick={() => {
+                            setCostHistorySearch(p.sku_key);
+                            setOrdersSubTab("cost_history");
+                            setTab("orders");
+                          }}
+                          title="Xem lịch sử giá thu vào và tổng tiền nhập của riêng sản phẩm này"
+                        >
+                          Lịch sử nhập ({skuImportTotalQty})
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
                             setSelectedProductId(p.id);
                             setTab("stock");
                           }}
                         >
                           Kho tay
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setCostHistorySearch(p.sku_key);
+                            setOrdersSubTab("cost_history");
+                            setTab("orders");
+                          }}
+                          title="Xem lịch sử giá thu vào và tổng tiền nhập của riêng sản phẩm này"
+                        >
+                          Lịch sử nhập ({skuImportTotalQty})
                         </Button>
                         <Button
                           size="sm"
@@ -1676,8 +1732,15 @@ export default function ResellerPage() {
 
           {ordersSubTab === "cost_history" ? (() => {
             const kw = costHistorySearch.trim().toLowerCase();
+            const nowMs = Date.now();
+            const todayStart = new Date();
+            todayStart.setHours(0, 0, 0, 0);
             const rows = [];
             orders.forEach((o) => {
+              const createdMs = o.created_at ? new Date(o.created_at).getTime() : 0;
+              if (costDateFilter === "today" && createdMs < todayStart.getTime()) return;
+              if (costDateFilter === "7d" && createdMs < nowMs - 7 * 86400_000) return;
+              if (costDateFilter === "30d" && createdMs < nowMs - 30 * 86400_000) return;
               const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
               if (chunks.length > 0) {
                 chunks.forEach((c, cIdx) => {
@@ -1722,18 +1785,64 @@ export default function ResellerPage() {
                 String(r.external_order_id || "").toLowerCase().includes(kw)
               );
             });
+            const sumQty = filtered.reduce((s, r) => s + r.quantity, 0);
+            const sumCost = filtered.reduce((s, r) => s + r.totalCost, 0);
+            const avgUnit = sumQty > 0 ? Math.round(sumCost / sumQty) : 0;
+            const byShopSummary = new Map();
+            filtered.forEach((r) => {
+              const prev = byShopSummary.get(r.supplierName) || { qty: 0, cost: 0 };
+              byShopSummary.set(r.supplierName, { qty: prev.qty + r.quantity, cost: prev.cost + r.totalCost });
+            });
             return (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Input
-                    value={costHistorySearch}
-                    onChange={(e) => setCostHistorySearch(e.target.value)}
-                    placeholder="Lọc theo SKU sản phẩm, tên shop hoặc mã đơn..."
-                    className="w-72 text-xs"
-                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      value={costHistorySearch}
+                      onChange={(e) => setCostHistorySearch(e.target.value)}
+                      placeholder="Lọc theo SKU sản phẩm, tên shop hoặc mã đơn..."
+                      className="w-72 text-xs"
+                    />
+                    {[
+                      { id: "all", label: "Tất cả" },
+                      { id: "today", label: "Hôm nay" },
+                      { id: "7d", label: "7 ngày" },
+                      { id: "30d", label: "30 ngày" },
+                    ].map((df) => (
+                      <Button
+                        key={df.id}
+                        size="sm"
+                        variant={costDateFilter === df.id ? "primary" : "ghost"}
+                        onClick={() => setCostDateFilter(df.id)}
+                      >
+                        {df.label}
+                      </Button>
+                    ))}
+                  </div>
                   <span className="text-xs text-text-muted">
-                    Hiển thị <b>{filtered.length}</b> lượt thu hàng (chỉ ghi giá thu vào khi mua, không tính doanh thu/giá bán)
+                    <b>{filtered.length}</b> lượt thu hàng (chỉ ghi giá thu vào khi mua)
                   </span>
+                </div>
+
+                <div className="p-3 rounded-lg border border-border bg-sidebar/50 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <span>
+                      Tổng SL đã nhập: <b className="text-primary text-sm">{sumQty.toLocaleString("vi-VN")}</b> cái
+                    </span>
+                    <span>
+                      Tổng tiền thu vào: <b className="text-amber-400 text-sm">{sumCost.toLocaleString("vi-VN")}đ</b>
+                    </span>
+                    <span>
+                      Đơn giá TB: <b>{avgUnit.toLocaleString("vi-VN")}đ</b>/cái
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Array.from(byShopSummary.entries()).map(([sName, st]) => (
+                      <Badge key={`sum_shop_${sName}`} variant="default">
+                        {sName}: {st.qty} cái · {st.cost.toLocaleString("vi-VN")}đ
+                      </Badge>
+                    ))}
+                  </div>
                 </div>
                 {filtered.length === 0 ? (
                   <p className="text-sm text-text-muted">Chưa có dữ liệu giá thu vào khớp bộ lọc.</p>
