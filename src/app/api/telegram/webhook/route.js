@@ -444,58 +444,90 @@ export async function POST(request) {
     if (text === '💰 Số Dư Các Shop' || text === '/sodu') {
       try {
         const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
-        const hasDatammo = all.some((s) => s.type === 'datammo');
-        const targets = hasDatammo ? all : [{ id: 'env_datammo', name: 'DataMMO (.env)', type: 'datammo', config: {} }, ...all];
-        const results = await Promise.all(
-          targets.map(async (s) => {
-            const adapter = getSupplierAdapter(s.type);
-            if (!adapter) return `• ${escapeHtml(s.name)}: ❌ Không có adapter`;
-            try {
-              const bal = await adapter.getBalance(s);
-              if (!bal.ok) return `• <b>${escapeHtml(s.name)}</b> (${escapeHtml(s.type)}): ❌ <code>${escapeHtml(bal.error)}</code>`;
-              const val = bal.balance !== null && bal.balance !== undefined ? Number(bal.balance).toLocaleString('vi-VN') : '-';
-              return `• <b>${escapeHtml(s.name)}</b> (${escapeHtml(s.type)}): <code>${val} ${escapeHtml(bal.currency || '')}</code>`;
-            } catch (err) {
-              return `• <b>${escapeHtml(s.name)}</b> (${escapeHtml(s.type)}): ❌ <code>${escapeHtml(err.message)}</code>`;
-            }
-          })
+        const dbDatammo = all.filter((s) => s.type === 'datammo' && String(s.config?.apiToken || '').trim());
+        const envTok = String(process.env.DATAMMO_API_TOKEN || '').trim();
+        const datammoList = [...dbDatammo];
+        if (envTok && !dbDatammo.some((s) => String(s.config?.apiToken || '').trim() === envTok)) {
+          datammoList.unshift({ id: 'env_datammo', name: 'DataMMO (.env)', type: 'datammo', config: {} });
+        } else if (datammoList.length === 0) {
+          datammoList.push({ id: 'env_datammo', name: 'DataMMO (.env)', type: 'datammo', config: {} });
+        }
+        const sourcingList = all.filter((s) => s.type !== 'datammo');
+
+        const formatBalLine = async (s) => {
+          const adapter = getSupplierAdapter(s.type);
+          if (!adapter) return `• ${escapeHtml(s.name)}: ❌ Không có adapter`;
+          try {
+            const bal = await adapter.getBalance(s);
+            if (!bal.ok) return `• <b>${escapeHtml(s.name)}</b>: ❌ <code>${escapeHtml(bal.error)}</code>`;
+            const val = bal.balance !== null && bal.balance !== undefined ? Number(bal.balance).toLocaleString('vi-VN') : '-';
+            const userTag = bal.username ? ` (${escapeHtml(bal.username)})` : '';
+            return `• <b>${escapeHtml(s.name)}</b>${userTag}: <code>${val} ${escapeHtml(bal.currency || '')}</code>`;
+          } catch (err) {
+            return `• <b>${escapeHtml(s.name)}</b>: ❌ <code>${escapeHtml(err.message)}</code>`;
+          }
+        };
+
+        const [sellLines, buyLines] = await Promise.all([
+          Promise.all(datammoList.map(formatBalLine)),
+          Promise.all(sourcingList.map(formatBalLine)),
+        ]);
+        await sendTelegramMessage(
+          chatId,
+          [
+            `<b>💰 SỐ DƯ KÊNH BÁN &amp; SHOP LẤY HÀNG</b>`,
+            `━━━━━━━━━━━━━━━━━━━`,
+            `<b>🏷️ Kênh BÁN DataMMO (${sellLines.length}):</b>`,
+            ...sellLines,
+            ``,
+            `<b>🏪 Shop LẤY HÀNG (${buyLines.length}):</b>`,
+            ...(buyLines.length > 0 ? buyLines : ['<i>Chưa thêm shop lấy hàng nào.</i>']),
+          ].join('\n')
         );
-        await sendTelegramMessage(chatId, [`<b>💰 SỐ DƯ CÁC NGUỒN HÀNG</b>`, `━━━━━━━━━━━━━━━━━━━`, ...results].join('\n'));
       } catch (err) {
         await sendTelegramMessage(chatId, `❌ Lỗi đọc số dư: ${escapeHtml(err.message)}`);
       }
       return NextResponse.json({ ok: true });
     }
 
-    // 🏪 8. KIỂM TRA DATAMMO (/datammo)
+    // 🏪 8. KIỂM TRA DATAMMO (/datammo) — Tất cả nick DataMMO đang bán
     if (text === '/datammo') {
       try {
         const suppliers = await listSuppliers({ includeSecrets: true, activeOnly: true });
-        const dmSup = suppliers.find((s) => s.type === 'datammo') || { type: 'datammo', config: {} };
-        const [prof, prods, svc] = await Promise.all([
-          datammoAdapter.getProfile(dmSup),
-          datammoAdapter.listSellerProducts(dmSup, { limit: 10 }),
-          datammoAdapter.listSellerServiceOrders(dmSup, { status: 'WAITING', limit: 10 }),
-        ]);
-        if (!prof.ok) {
-          await sendTelegramMessage(chatId, `❌ Không kết nối được DataMMO: ${prof.data?.message || prof.status}`);
-          return NextResponse.json({ ok: true });
+        const dbDatammo = suppliers.filter((s) => s.type === 'datammo' && String(s.config?.apiToken || '').trim());
+        const envTok = String(process.env.DATAMMO_API_TOKEN || '').trim();
+        const dmAccounts = [...dbDatammo];
+        if (envTok && !dbDatammo.some((s) => String(s.config?.apiToken || '').trim() === envTok)) {
+          dmAccounts.unshift({ id: 'env_datammo', name: 'DataMMO (.env)', type: 'datammo', config: {} });
+        } else if (dmAccounts.length === 0) {
+          dmAccounts.push({ id: 'env_datammo', name: 'DataMMO (.env)', type: 'datammo', config: {} });
         }
-        const p = prof.data?.data || {};
-        const sellerCount = prods.ok ? (prods.data?.pagination?.total ?? prods.data?.data?.length ?? 0) : '?';
-        const waitCount = svc.ok ? (svc.data?.pagination?.total ?? svc.data?.data?.length ?? 0) : '?';
+
+        const blocks = await Promise.all(
+          dmAccounts.map(async (dmSup, idx) => {
+            const [prof, prods, svc] = await Promise.all([
+              datammoAdapter.getProfile(dmSup),
+              datammoAdapter.listSellerProducts(dmSup, { limit: 10 }),
+              datammoAdapter.listSellerServiceOrders(dmSup, { status: 'WAITING', limit: 10 }),
+            ]);
+            if (!prof.ok) {
+              return `${idx + 1}. <b>${escapeHtml(dmSup.name)}</b>: ❌ <code>${escapeHtml(prof.data?.message || String(prof.status))}</code>`;
+            }
+            const p = prof.data?.data || {};
+            const sellerCount = prods.ok ? (prods.data?.pagination?.total ?? prods.data?.data?.length ?? 0) : '?';
+            const waitCount = svc.ok ? (svc.data?.pagination?.total ?? svc.data?.data?.length ?? 0) : '?';
+            return [
+              `${idx + 1}. <b>${escapeHtml(dmSup.name)}</b> (<code>${escapeHtml(p.username || '-')}</code>)`,
+              `   • Số dư: <code>${Number(p.walletBalance || 0).toLocaleString('vi-VN')}đ</code> · SP Seller: <code>${sellerCount}</code> · WAITING: <code>${waitCount}</code>`,
+            ].join('\n');
+          })
+        );
         await sendTelegramMessage(
           chatId,
-          [
-            `<b>🏪 TRẠNG THÁI DATAMMO</b>`,
-            `• User: <code>${p.username || '-'}</code>`,
-            `• Số dư ví: <code>${Number(p.walletBalance || 0).toLocaleString('vi-VN')}</code>`,
-            `• Sản phẩm Seller: <code>${sellerCount}</code>`,
-            `• Đơn dịch vụ WAITING: <code>${waitCount}</code>`,
-          ].join('\n')
+          [`<b>🏪 KÊNH BÁN DATAMMO (${dmAccounts.length})</b>`, `━━━━━━━━━━━━━━━━━━━`, ...blocks].join('\n')
         );
       } catch (err) {
-        await sendTelegramMessage(chatId, `❌ Lỗi DataMMO: ${err.message}`);
+        await sendTelegramMessage(chatId, `❌ Lỗi DataMMO: ${escapeHtml(err.message)}`);
       }
       return NextResponse.json({ ok: true });
     }

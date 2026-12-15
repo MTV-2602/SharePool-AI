@@ -104,6 +104,23 @@ function isAmbiguousTimeoutError(errMsg) {
   return /timeout|timed out|etimedout|econnreset|fetch failed|abort|502|504/i.test(String(errMsg || ""));
 }
 
+function buildCostChunk({ supplier, rule, productId, productName, quantity, reportedCost, fallbackUnitPrice }) {
+  const qty = Math.max(1, Number(quantity) || 1);
+  const totalCost = Number(reportedCost || 0) > 0
+    ? Number(reportedCost)
+    : Math.max(0, Number(fallbackUnitPrice || 0)) * qty;
+  const unitPrice = qty > 0 ? Math.round(totalCost / qty) : Math.max(0, Number(fallbackUnitPrice || 0));
+  return {
+    supplierName: supplier?.name || supplier?.type || "unknown",
+    supplierType: supplier?.type || "unknown",
+    productId: productId || rule?.productId || "",
+    productName: productName || rule?.productName || "",
+    quantity: qty,
+    unitPrice,
+    totalCost,
+  };
+}
+
 async function settlePendingPurchase(supplier, adapter, purchaseRes, { delaysMs = [1800, 2200] } = {}) {
   if (!purchaseRes?.ok || purchaseRes.status !== "pending" || !purchaseRes.supplierOrderCode || !adapter?.lookupOrder) {
     return purchaseRes;
@@ -207,17 +224,24 @@ async function notifyOrderTelegram(order, productName) {
     api_bridge: "API Bridge",
   }[order.channel] || order.channel;
 
+  const dmChannel = order.meta?.datammoChannel ? ` (Nick: ${escapeHtml(order.meta.datammoChannel)})` : "";
   const lines = [
     `${icon} <b>[RESELLER ORDER - ${escapeHtml(order.status.toUpperCase())}]</b>`,
-    `• Kênh bán: <code>${escapeHtml(channelLabel)}</code>`,
+    `• Kênh bán: <code>${escapeHtml(channelLabel)}</code>${dmChannel}`,
     `• Mã đơn: <code>${escapeHtml(order.external_order_id)}</code>`,
     `• Sản phẩm: <b>${escapeHtml(productName || order.sku_key)}</b> (<code>${escapeHtml(order.sku_key)}</code>)`,
     `• Số lượng: <code>${order.quantity}</code>`,
     `• Nguồn xuất: <code>${escapeHtml(order.supplier_type || "none")}</code>${order.supplier_order_code ? ` (Mã nguồn: <code>${escapeHtml(order.supplier_order_code)}</code>)` : ""}`,
   ];
 
-  if (order.cost_amount > 0) {
-    lines.push(`• Giá vốn nguồn: <code>${Number(order.cost_amount).toLocaleString("vi-VN")}</code>`);
+  const breakdown = Array.isArray(order.meta?.costBreakdown) ? order.meta.costBreakdown : [];
+  if (order.cost_amount > 0 || breakdown.length > 0) {
+    const costDetails = breakdown
+      .map((c) => `${escapeHtml(c.supplierName)}: ${Number(c.unitPrice || 0).toLocaleString("vi-VN")}đ/cái × ${c.quantity}`)
+      .join(" + ");
+    lines.push(
+      `• Giá thu vào: <code>${Number(order.cost_amount || 0).toLocaleString("vi-VN")}đ</code>${costDetails ? ` (<i>${costDetails}</i>)` : ""}`
+    );
   }
   if (order.status === "completed") {
     lines.push(`• Hàng đã giao:\n${summarizeItems(order.delivered_items)}`);
@@ -582,7 +606,8 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
       })
     );
 
-    for (const { rule, supplier, adapter } of eligible) {
+    for (const candidate of eligible) {
+      const { rule, supplier, adapter, unitPrice: offerUnitPrice } = candidate;
       try {
         const rawRes = await adapter.purchase(supplier, rule, {
           product,
@@ -592,7 +617,18 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
         });
         const res = await settlePendingPurchase(supplier, adapter, rawRes);
         if (res.ok) {
-          chosenResult = res;
+          const chunk = buildCostChunk({
+            supplier,
+            rule,
+            quantity: qty,
+            reportedCost: res.cost,
+            fallbackUnitPrice: offerUnitPrice,
+          });
+          chosenResult = {
+            ...res,
+            cost: chunk.totalCost,
+            costBreakdown: [chunk],
+          };
           chosenSupplier = supplier;
           break;
         }
@@ -627,6 +663,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
       const combinedItems = [];
       const orderCodes = [];
       const usedSuppliers = [];
+      const costBreakdown = [];
       let totalCost = 0;
       let splitIdx = 0;
 
@@ -651,7 +688,16 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
             combinedItems.push(...got);
             if (res.supplierOrderCode) orderCodes.push(res.supplierOrderCode);
             usedSuppliers.push(`${target.supplier.name}(x${take})`);
-            totalCost += Number(res.cost || 0);
+            const chunk = buildCostChunk({
+              supplier: target.supplier,
+              rule: entry.rule,
+              productId: entry.productId,
+              quantity: take,
+              reportedCost: res.cost,
+              fallbackUnitPrice: entry.unitPrice,
+            });
+            costBreakdown.push(chunk);
+            totalCost += chunk.totalCost;
             remaining -= take;
           } else if (res.ok && res.status === "pending") {
             if (res.supplierOrderCode) orderCodes.push(`${target.supplier.name}:${res.supplierOrderCode}`);
@@ -674,6 +720,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
           items: combinedItems,
           supplierOrderCode: orderCodes.join(", "),
           cost: totalCost,
+          costBreakdown,
         };
         chosenSupplier = {
           id: "multi",
@@ -685,6 +732,7 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
           items: combinedItems,
           supplierOrderCode: orderCodes.join(", "),
           cost: totalCost,
+          costBreakdown,
           supplierType: usedSuppliers.join(" + "),
         };
       }
@@ -772,7 +820,12 @@ export async function fulfillOrder({
         } : {}),
         status: "failed",
         error_message: errMsg,
-        meta: { ...extra, ...(timeoutWarning ? { timeoutWarning: true } : {}) },
+        meta: {
+          ...extra,
+          ...(product.datammo_channel ? { datammoChannel: product.datammo_channel } : {}),
+          ...(partialResult?.costBreakdown ? { costBreakdown: partialResult.costBreakdown } : {}),
+          ...(timeoutWarning ? { timeoutWarning: true } : {}),
+        },
       });
       if (notifyTelegram) await notifyOrderTelegram(failedOrder, product.name);
       return { ok: false, order: failedOrder, error: errMsg };
@@ -791,7 +844,12 @@ export async function fulfillOrder({
       delivered_items: chosenResult.items || [],
       status: chosenResult.status || "completed",
       error_message: null,
-      meta: { ...extra, timeoutWarning: false },
+      meta: {
+        ...extra,
+        ...(product.datammo_channel ? { datammoChannel: product.datammo_channel } : {}),
+        ...(Array.isArray(chosenResult.costBreakdown) ? { costBreakdown: chosenResult.costBreakdown } : {}),
+        timeoutWarning: false,
+      },
     });
 
     if (notifyTelegram) {
@@ -847,6 +905,10 @@ export async function retryOrder(externalOrderId, { notifyTelegram = true } = {}
     if (!chosenResult) {
       const mergedItems = partialResult ? [...existingItems, ...partialResult.items] : existingItems;
       const mergedCost = Number(freshOrder.cost_amount || 0) + Number(partialResult?.cost || 0);
+      const existingBreakdown = Array.isArray(freshOrder.meta?.costBreakdown) ? freshOrder.meta.costBreakdown : [];
+      const mergedBreakdown = partialResult?.costBreakdown
+        ? [...existingBreakdown, ...partialResult.costBreakdown]
+        : existingBreakdown;
       const mergedCodes = [freshOrder.supplier_order_code, partialResult?.supplierOrderCode].filter(Boolean).join(", ");
       const mergedSupplierType = [freshOrder.supplier_type, partialResult?.supplierType].filter(Boolean).join(" + ");
       const errMsg = attemptErrors.length > 0
@@ -862,7 +924,12 @@ export async function retryOrder(externalOrderId, { notifyTelegram = true } = {}
         delivered_items: mergedItems,
         status: "failed",
         error_message: errMsg,
-        meta: { ...(freshOrder.meta || {}), retryCount, ...(timeoutWarning ? { timeoutWarning: true } : {}) },
+        meta: {
+          ...(freshOrder.meta || {}),
+          ...(mergedBreakdown.length > 0 ? { costBreakdown: mergedBreakdown } : {}),
+          retryCount,
+          ...(timeoutWarning ? { timeoutWarning: true } : {}),
+        },
       });
       if (notifyTelegram) await notifyOrderTelegram(updatedFail, product.name);
       return { ok: false, order: updatedFail, error: errMsg };
@@ -870,6 +937,10 @@ export async function retryOrder(externalOrderId, { notifyTelegram = true } = {}
 
     const finalItems = [...existingItems, ...(chosenResult.items || [])];
     const finalCost = Number(freshOrder.cost_amount || 0) + Number(chosenResult.cost || 0);
+    const existingBreakdown = Array.isArray(freshOrder.meta?.costBreakdown) ? freshOrder.meta.costBreakdown : [];
+    const finalBreakdown = Array.isArray(chosenResult.costBreakdown)
+      ? [...existingBreakdown, ...chosenResult.costBreakdown]
+      : existingBreakdown;
     const finalCodes = [freshOrder.supplier_order_code, chosenResult.supplierOrderCode].filter(Boolean).join(", ");
     const finalSupplierType = existingItems.length > 0 && freshOrder.supplier_type
       ? `${freshOrder.supplier_type} + ${chosenSupplier.type}`
@@ -884,7 +955,13 @@ export async function retryOrder(externalOrderId, { notifyTelegram = true } = {}
       delivered_items: finalItems,
       status: chosenResult.status || "completed",
       error_message: null,
-      meta: { ...(freshOrder.meta || {}), retryCount, timeoutWarning: false },
+      meta: {
+        ...(freshOrder.meta || {}),
+        ...(product.datammo_channel ? { datammoChannel: product.datammo_channel } : {}),
+        ...(finalBreakdown.length > 0 ? { costBreakdown: finalBreakdown } : {}),
+        retryCount,
+        timeoutWarning: false,
+      },
     });
 
     if (notifyTelegram) await notifyOrderTelegram(savedOrder, product.name);

@@ -54,10 +54,9 @@ export async function GET(request) {
 
     if (action === "balances") {
       const all = await listSuppliers({ includeSecrets: true, activeOnly: true });
-      const hasDatammo = all.some((s) => s.type === "datammo");
-      const targets = hasDatammo ? all : [{ id: "env_datammo", name: "DataMMO (.env)", type: "datammo", config: {} }, ...all];
+      const sources = all.filter((s) => s.type !== "datammo");
       const results = await Promise.all(
-        targets.map(async (s) => {
+        sources.map(async (s) => {
           const adapter = getSupplierAdapter(s.type);
           if (!adapter) return { id: s.id, name: s.name, type: s.type, ok: false, error: "No adapter" };
           try {
