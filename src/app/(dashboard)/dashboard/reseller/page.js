@@ -42,6 +42,56 @@ function makeSlugSku(hint) {
   return `${slug || "sp"}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function isManualSupplierEntry(supplierType, supplierName) {
+  const t = String(supplierType || "").trim().toLowerCase();
+  const n = String(supplierName || "").trim().toLowerCase();
+  return t === "manual" || n === "manual" || n === "kho thủ công";
+}
+
+function getOrderPaidCostChunks(o, fallbackChannel = "") {
+  const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
+  if (chunks.length > 0) {
+    return chunks
+      .filter((c) => !isManualSupplierEntry(c.supplierType, c.supplierName) || Number(c.totalCost || 0) > 0)
+      .map((c, idx) => ({
+        key: `${o.id}_c_${idx}`,
+        created_at: o.created_at,
+        external_order_id: o.external_order_id,
+        status: o.status,
+        sku_key: o.sku_key,
+        datammoChannel: fallbackChannel,
+        supplierName: c.supplierName || c.supplierType || "-",
+        productName: c.productName || c.productId || "",
+        quantity: Number(c.quantity || 1),
+        unitPrice: Number(c.unitPrice || 0),
+        totalCost: Number(c.totalCost || 0),
+      }));
+  }
+  if (isManualSupplierEntry(o.supplier_type, o.supplier_type) && Number(o.cost_amount || 0) <= 0) {
+    return [];
+  }
+  if (Number(o.cost_amount || 0) > 0 || (o.status === "completed" && !isManualSupplierEntry(o.supplier_type, o.supplier_type))) {
+    const qtyNum = Math.max(1, Number(o.quantity || 1));
+    const tot = Number(o.cost_amount || 0);
+    return [
+      {
+        key: `${o.id}_legacy`,
+        created_at: o.created_at,
+        external_order_id: o.external_order_id,
+        status: o.status,
+        sku_key: o.sku_key,
+        datammoChannel: fallbackChannel,
+        supplierName: o.supplier_type || "-",
+        productName: "",
+        quantity: qtyNum,
+        unitPrice: Math.round(tot / qtyNum),
+        totalCost: tot,
+      },
+    ];
+  }
+  return [];
+}
+
 function PaginationBar({
   total,
   page,
@@ -1107,10 +1157,10 @@ export default function ResellerPage() {
           ) : (() => {
             const importCountBySku = new Map();
             orders.forEach((o) => {
-              if (o.status === "completed" || Number(o.cost_amount || 0) > 0) {
-                const cnt = Array.isArray(o.delivered_items) && o.delivered_items.length > 0 ? o.delivered_items.length : Number(o.quantity || 0);
-                importCountBySku.set(o.sku_key, (importCountBySku.get(o.sku_key) || 0) + cnt);
-              }
+              const paidChunks = getOrderPaidCostChunks(o);
+              if (paidChunks.length === 0) return;
+              const cnt = paidChunks.reduce((s, c) => s + Number(c.quantity || 0), 0);
+              importCountBySku.set(o.sku_key, (importCountBySku.get(o.sku_key) || 0) + cnt);
             });
 
             const pKw = prodSearch.trim().toLowerCase();
@@ -1156,22 +1206,19 @@ export default function ResellerPage() {
               const buyUrl = `${origin}/api/reseller/input?key=${encodeURIComponent(p.sku_key)}&order_id={order_id}&quantity={so_luong}`;
               const check = stockCheckResult[p.sku_key];
               const ruleList = Array.isArray(p.source_priority) ? p.source_priority : [];
-              const skuOrders = orders.filter((o) => o.sku_key === p.sku_key && (o.status === "completed" || Number(o.cost_amount || 0) > 0));
-              const skuImportTotalQty = skuOrders.reduce((s, o) => s + (Array.isArray(o.delivered_items) && o.delivered_items.length > 0 ? o.delivered_items.length : Number(o.quantity || 0)), 0);
-              const skuImportTotalCost = skuOrders.reduce((s, o) => s + Number(o.cost_amount || 0), 0);
+              const skuPaidOrders = orders.filter((o) => o.sku_key === p.sku_key && getOrderPaidCostChunks(o).length > 0);
+              let skuImportTotalQty = 0;
+              let skuImportTotalCost = 0;
               const shopTotalsMap = new Map();
-              skuOrders.forEach((o) => {
-                const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
-                if (chunks.length > 0) {
-                  chunks.forEach((c) => {
-                    const prev = shopTotalsMap.get(c.supplierName) || { qty: 0, cost: 0 };
-                    shopTotalsMap.set(c.supplierName, { qty: prev.qty + Number(c.quantity || 0), cost: prev.cost + Number(c.totalCost || 0) });
-                  });
-                } else {
-                  const sName = o.supplier_type || "-";
-                  const prev = shopTotalsMap.get(sName) || { qty: 0, cost: 0 };
-                  shopTotalsMap.set(sName, { qty: prev.qty + Number(o.quantity || 0), cost: prev.cost + Number(o.cost_amount || 0) });
-                }
+              skuPaidOrders.forEach((o) => {
+                getOrderPaidCostChunks(o).forEach((c) => {
+                  const q = Number(c.quantity || 0);
+                  const tc = Number(c.totalCost || 0);
+                  skuImportTotalQty += q;
+                  skuImportTotalCost += tc;
+                  const prev = shopTotalsMap.get(c.supplierName) || { qty: 0, cost: 0 };
+                  shopTotalsMap.set(c.supplierName, { qty: prev.qty + q, cost: prev.cost + tc });
+                });
               });
               const shopTotals = Array.from(shopTotalsMap.entries());
               const isCardCompact = compactCards && !expandedCards[p.id];
@@ -1204,10 +1251,10 @@ export default function ResellerPage() {
                         )}
                         {p.selling_price > 0 && ` · Giá bán: ${Number(p.selling_price).toLocaleString("vi-VN")}đ`}
                       </p>
-                      {skuOrders.length > 0 && (
+                      {skuPaidOrders.length > 0 && (
                         <div className="text-[11px] text-text-muted mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span>
-                            Tổng đã nhập: <b className="text-text-primary">{skuImportTotalQty}</b> cái ({skuOrders.length} đơn) ·{" "}
+                            Tổng đã nhập: <b className="text-text-primary">{skuImportTotalQty}</b> cái ({skuPaidOrders.length} đơn) ·{" "}
                             <b className="text-amber-400">{skuImportTotalCost.toLocaleString("vi-VN")}đ</b>
                           </span>
                           {!isCardCompact && shopTotals.map(([sName, st]) => (
@@ -2165,40 +2212,7 @@ export default function ResellerPage() {
               if (costDateFilter === "7d" && createdMs < nowMs - 7 * 86400_000) return;
               if (costDateFilter === "30d" && createdMs < nowMs - 30 * 86400_000) return;
               const sellingChannel = resolveSellingChannel(o);
-              const chunks = Array.isArray(o.meta?.costBreakdown) ? o.meta.costBreakdown : [];
-              if (chunks.length > 0) {
-                chunks.forEach((c, cIdx) => {
-                  rows.push({
-                    key: `${o.id}_c_${cIdx}`,
-                    created_at: o.created_at,
-                    external_order_id: o.external_order_id,
-                    status: o.status,
-                    sku_key: o.sku_key,
-                    datammoChannel: sellingChannel,
-                    supplierName: c.supplierName || "manual",
-                    productName: c.productName || c.productId || "",
-                    quantity: Number(c.quantity || 1),
-                    unitPrice: Number(c.unitPrice || 0),
-                    totalCost: Number(c.totalCost || 0),
-                  });
-                });
-              } else if (o.cost_amount > 0 || o.status === "completed") {
-                const qtyNum = Math.max(1, Number(o.quantity || 1));
-                const tot = Number(o.cost_amount || 0);
-                rows.push({
-                  key: `${o.id}_legacy`,
-                  created_at: o.created_at,
-                  external_order_id: o.external_order_id,
-                  status: o.status,
-                  sku_key: o.sku_key,
-                  datammoChannel: sellingChannel,
-                  supplierName: o.supplier_type || "-",
-                  productName: "",
-                  quantity: qtyNum,
-                  unitPrice: Math.round(tot / qtyNum),
-                  totalCost: tot,
-                });
-              }
+              getOrderPaidCostChunks(o, sellingChannel).forEach((row) => rows.push(row));
             });
 
             const availableShops = Array.from(

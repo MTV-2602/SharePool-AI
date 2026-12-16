@@ -617,17 +617,20 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
         });
         const res = await settlePendingPurchase(supplier, adapter, rawRes);
         if (res.ok) {
-          const chunk = buildCostChunk({
-            supplier,
-            rule,
-            quantity: qty,
-            reportedCost: res.cost,
-            fallbackUnitPrice: offerUnitPrice,
-          });
+          const isManual = supplier.type === "manual";
+          const chunk = isManual
+            ? null
+            : buildCostChunk({
+                supplier,
+                rule,
+                quantity: qty,
+                reportedCost: res.cost,
+                fallbackUnitPrice: offerUnitPrice,
+              });
           chosenResult = {
             ...res,
-            cost: chunk.totalCost,
-            costBreakdown: [chunk],
+            cost: chunk ? chunk.totalCost : 0,
+            costBreakdown: chunk ? [chunk] : [],
           };
           chosenSupplier = supplier;
           break;
@@ -688,16 +691,18 @@ async function executePurchaseAttempt({ product, qty, supplierOrderPrefix, extra
             combinedItems.push(...got);
             if (res.supplierOrderCode) orderCodes.push(res.supplierOrderCode);
             usedSuppliers.push(`${target.supplier.name}(x${take})`);
-            const chunk = buildCostChunk({
-              supplier: target.supplier,
-              rule: entry.rule,
-              productId: entry.productId,
-              quantity: take,
-              reportedCost: res.cost,
-              fallbackUnitPrice: entry.unitPrice,
-            });
-            costBreakdown.push(chunk);
-            totalCost += chunk.totalCost;
+            if (target.supplier?.type !== "manual") {
+              const chunk = buildCostChunk({
+                supplier: target.supplier,
+                rule: entry.rule,
+                productId: entry.productId,
+                quantity: take,
+                reportedCost: res.cost,
+                fallbackUnitPrice: entry.unitPrice,
+              });
+              costBreakdown.push(chunk);
+              totalCost += chunk.totalCost;
+            }
             remaining -= take;
           } else if (res.ok && res.status === "pending") {
             if (res.supplierOrderCode) orderCodes.push(`${target.supplier.name}:${res.supplierOrderCode}`);
@@ -823,7 +828,9 @@ export async function fulfillOrder({
         meta: {
           ...extra,
           ...(product.datammo_channel ? { datammoChannel: product.datammo_channel } : {}),
-          ...(partialResult?.costBreakdown ? { costBreakdown: partialResult.costBreakdown } : {}),
+          ...(Array.isArray(partialResult?.costBreakdown) && partialResult.costBreakdown.length > 0
+            ? { costBreakdown: partialResult.costBreakdown }
+            : {}),
           ...(timeoutWarning ? { timeoutWarning: true } : {}),
         },
       });
@@ -847,7 +854,9 @@ export async function fulfillOrder({
       meta: {
         ...extra,
         ...(product.datammo_channel ? { datammoChannel: product.datammo_channel } : {}),
-        ...(Array.isArray(chosenResult.costBreakdown) ? { costBreakdown: chosenResult.costBreakdown } : {}),
+        ...(Array.isArray(chosenResult.costBreakdown) && chosenResult.costBreakdown.length > 0
+          ? { costBreakdown: chosenResult.costBreakdown }
+          : {}),
         timeoutWarning: false,
       },
     });
